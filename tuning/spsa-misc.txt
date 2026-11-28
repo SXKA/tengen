@@ -1,0 +1,15 @@
+# Search parameters for tengen-spsa: name start min max c_end r_end.
+# Smaller knobs never tuned before: threat move counts, distances,
+# quiescence breadth, extension and reduction plies. Starts are the defaults.
+lmp_threat_keep       14     6     14     0.7   0.02
+se_double_cap          4     0     10     1     0.02
+useless_distance       4     2      8     0.7   0.02
+qsearch_plain_fours    4     4     12     1     0.02
+qsearch_near_square    2     1      4     0.5   0.02
+qsearch_near_line      4     2      8     0.7   0.02
+distract_opponent      4     2      8     0.7   0.02
+distract_own           4     2      8     0.7   0.02
+extension_plies        2     1      6     0.7   0.02
+iir_reduction          1     0      3     0.5   0.02
+fail_high_reduction    1     0      2     0.4   0.02
+lmr_four               1     0      1     0.4   0.02
