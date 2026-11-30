@@ -1,0 +1,49 @@
+name: Gomocup openings
+
+# The balanced openings Gomoku experts choose for each Gomocup, every
+# year and rule, gathered from the published results archives (which
+# also hold the openings) and turned into this repository's opening
+# books. Runs on changes to this file so its output can be checked.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/gomocup-openings.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  gather:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download the archives
+        run: |
+          mkdir -p archives
+          for year in $(seq 2006 2026); do
+            url="https://gomocup.org/static/tournaments/$year/results/gomocup${year}results.zip"
+            if curl -fsSL --retry 2 -o "archives/$year.zip" "$url"; then
+              echo "$year: $(stat -c %s "archives/$year.zip") bytes"
+            else
+              echo "$year: not found"
+              rm -f "archives/$year.zip"
+            fi
+          done
+      - name: Show where the openings are
+        run: |
+          for z in archives/*.zip; do
+            echo "== $z"
+            unzip -l "$z" | grep -i -E "open|\.txt$" | head -20
+          done
+      - name: Show the opening files
+        run: |
+          mkdir -p x
+          for z in archives/*.zip; do
+            year=$(basename "$z" .zip)
+            unzip -q -o "$z" -d "x/$year" || true
+          done
+          find x -iname "*open*" -type f | sort | while read -r f; do
+            echo "== $f ($(wc -l < "$f") lines)"
+            head -3 "$f"
+          done
