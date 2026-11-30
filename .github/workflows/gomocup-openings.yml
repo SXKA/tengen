@@ -32,6 +32,7 @@ jobs:
           done
       - name: Unpack
         run: |
+          mkdir -p x
           for z in archives/*.zip; do
             unzip -q -o "$z" -d "x/$(basename "$z" .zip)" || true
           done
