@@ -1,0 +1,94 @@
+name: Gomocup openings
+
+# The balanced openings Gomoku experts choose for each Gomocup, every
+# year and rule, gathered from the published results archives (which
+# also hold the openings) and turned into this repository's opening
+# books (printed in the log and uploaded; they live in
+# crates/arena/openings/gomocup/). Runs on changes to this file so its
+# output can be checked.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/gomocup-openings.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  gather:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download the archives
+        run: |
+          mkdir -p archives
+          for year in $(seq 2006 2026); do
+            url="https://gomocup.org/static/tournaments/$year/results/gomocup${year}results.zip"
+            if curl -fsSL --retry 2 -o "archives/$year.zip" "$url"; then
+              echo "$year: $(stat -c %s "archives/$year.zip") bytes"
+            else
+              echo "$year: not found"
+              rm -f "archives/$year.zip"
+            fi
+          done
+      - name: Unpack
+        run: |
+          mkdir -p x
+          for z in archives/*.zip; do
+            unzip -q -o "$z" -d "x/$(basename "$z" .zip)" || true
+          done
+          find x -iname "*opening*.txt" | sort
+      # Gomocup writes each opening on one line as x,y pairs counted from
+      # the board's centre, Black first; the books here use cells counted
+      # from the corner, one move per word.
+      - name: Make the books
+        shell: python3 {0}
+        run: |
+          import glob, os, re
+          books = {  # book: (size, files)
+              "freestyle-15": (15, ["x/202[4-9]/**/*freestyle15*.txt"]),
+              # Until 2015 openings.txt held the freestyle (20x20) league's.
+              "freestyle-20": (20, ["x/20*/**/openings.txt", "x/2009/**/openings2009.txt",
+                                    "x/20*/**/openings_freestyle.txt", "x/202[4-9]/**/*freestyle20*.txt"]),
+              "standard-15": (15, ["x/20*/**/*standard*.txt"]),
+              "renju-15": (15, ["x/20*/**/*renju*.txt"]),
+              "caro-15": (15, ["x/20*/**/*caro*.txt"]),
+          }
+          os.makedirs("books", exist_ok=True)
+          for book, (size, patterns) in books.items():
+              files = sorted({f for p in patterns for f in glob.glob(p, recursive=True)})
+              seen, lines, skipped = set(), [], 0
+              for f in files:
+                  year = f.split("/")[1]
+                  for raw in open(f, encoding="utf-8", errors="replace"):
+                      nums = [int(n) for n in re.findall(r"-?\d+", raw)]
+                      if not nums:
+                          continue
+                      cells = [(x + size // 2, y + size // 2) for x, y in zip(nums[::2], nums[1::2])]
+                      if len(nums) % 2 or any(not (0 <= x < size and 0 <= y < size) for x, y in cells) \
+                              or len(set(cells)) != len(cells):
+                          skipped += 1
+                          continue
+                      key = tuple(cells)
+                      if key in seen:
+                          continue
+                      seen.add(key)
+                      lines.append(" ".join(f"{x},{y}" for x, y in cells) + f" ; gomocup {year}")
+              with open(f"books/{book}.txt", "w") as out:
+                  out.write(f"# Gomocup openings for {book}, chosen by Gomoku and renju experts\n")
+                  out.write("# for each year's tournament (year after the ;), from the results\n")
+                  out.write("# archives on gomocup.org; made by the Gomocup openings workflow.\n")
+                  out.write("\n".join(lines) + "\n")
+              print(f"{book}: {len(lines)} openings from {len(files)} files, {skipped} skipped")
+      - name: Show the books
+        run: |
+          for f in books/*.txt; do
+            echo "=== BOOK $f"
+            cat "$f"
+            echo "=== END"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gomocup-books
+          path: books/
