@@ -1,0 +1,43 @@
+name: Coverage
+
+# Line and region coverage of the test suite, to see which code no test
+# reaches. Runs on master, on pull requests and on demand; the summary and
+# the uncovered lines are printed in the log and kept as an artifact.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.97.0"
+
+jobs:
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the tests with coverage
+        run: cargo llvm-cov --release --workspace --no-report
+      - name: Summary
+        run: cargo llvm-cov report --release --summary-only | tee coverage-summary.txt
+      - name: Uncovered lines
+        run: cargo llvm-cov report --release --show-missing-lines | tee coverage-missing.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage-*.txt
