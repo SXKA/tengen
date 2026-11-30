@@ -642,6 +642,17 @@ impl Board {
         self.history.len().checked_sub(back + 1).map(|i| self.history[i].pos)
     }
 
+    /// The stone `color` placed `back` of its own moves ago (0: its last
+    /// move), or `None` if it had not moved that often or passed then.
+    ///
+    /// Naming the player avoids counting plies by hand: before a move the
+    /// side to move's last stone is one ply back, after it two.
+    #[inline]
+    pub fn stone_of(&self, color: Color, back: usize) -> Option<Pos> {
+        let first = if color == self.side_to_move() { 1 } else { 0 };
+        self.recent_move(first + 2 * back).filter(|&p| p != Pos::NONE)
+    }
+
     /// Whether every cell is occupied.
     #[inline]
     pub fn is_full(&self) -> bool {
@@ -1626,6 +1637,40 @@ pub(crate) mod tests {
             }
             self.cells[slot(pos)].stone = color.index() as u8 + 1;
         }
+    }
+
+    #[test]
+    fn stone_of_names_each_players_moves() {
+        let mut board = Board::new(15);
+        let (a, b, c) = (Pos::new(7, 7), Pos::new(8, 8), Pos::new(6, 6));
+        assert_eq!(board.stone_of(Color::Black, 0), None);
+        board.play(a);
+        // White to move: Black's last stone is the last move.
+        assert_eq!(board.stone_of(Color::Black, 0), Some(a));
+        assert_eq!(board.stone_of(Color::White, 0), None);
+        board.play(b);
+        board.play(c);
+        // White to move again: Black's last is c, the one before a.
+        assert_eq!(board.stone_of(Color::Black, 0), Some(c));
+        assert_eq!(board.stone_of(Color::Black, 1), Some(a));
+        assert_eq!(board.stone_of(Color::White, 0), Some(b));
+        assert_eq!(board.stone_of(Color::White, 1), None);
+        // A pass is no stone.
+        board.pass();
+        assert_eq!(board.stone_of(Color::White, 0), None);
+        assert_eq!(board.stone_of(Color::White, 1), Some(b));
+        assert_eq!(board.stone_of(Color::Black, 0), Some(c));
+        // The side to move's own last entry a pass: White passed, Black
+        // played, White to move again.
+        board.play(Pos::new(9, 9));
+        assert_eq!(board.stone_of(Color::White, 0), None);
+        assert_eq!(board.stone_of(Color::White, 1), Some(b));
+        assert_eq!(board.stone_of(Color::Black, 0), Some(Pos::new(9, 9)));
+        board.undo();
+        board.undo_pass();
+        board.undo();
+        assert_eq!(board.stone_of(Color::Black, 0), Some(a));
+        assert_eq!(board.stone_of(Color::White, 0), Some(b));
     }
 
     #[test]

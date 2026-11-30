@@ -69,13 +69,22 @@ fn near_last(pos: Pos, last: Pos, square: i32, line: i32) -> bool {
     d <= square || (d <= line && (dx == 0 || dy == 0 || dx == dy))
 }
 
-/// Chebyshev distance between two cells.
-#[inline]
-/// A recent move that was a stone, not a null move.
-fn stone(m: Option<Pos>) -> Option<Pos> {
-    m.filter(|&p| p != Pos::NONE)
+/// After `pos` was played: whether it is farther than `reach` from the
+/// opponent's last stone and from the mover's previous one (Rapfi's useless
+/// defence). Unless `fixed`, the measures `useless_fix=0` has always taken:
+/// from the move itself (never far) and from the opponent's last stone.
+fn useless_far(board: &Board, pos: Pos, reach: i32, fixed: bool) -> (bool, bool) {
+    let mover = board.side_to_move().opponent();
+    let far = |m: Option<Pos>| m.is_none_or(|m| chebyshev(pos, m) > reach);
+    if fixed {
+        (far(board.stone_of(mover.opponent(), 0)), far(board.stone_of(mover, 1)))
+    } else {
+        (far(board.stone_of(mover, 0)), far(board.stone_of(mover.opponent(), 0)))
+    }
 }
 
+/// Chebyshev distance between two cells.
+#[inline]
 fn chebyshev(a: Pos, b: Pos) -> i32 {
     (a.x() as i32 - b.x() as i32)
         .abs()
@@ -1454,7 +1463,7 @@ impl<'a> Worker<'a> {
             if depth >= p.nmp_depth
                 && beta.abs() < MATE_BOUND
                 && static_eval >= beta + margin
-                && self.board.recent_move(0).is_some_and(|m| m != Pos::NONE)
+                && self.board.stone_of(them, 0).is_some()
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
                 self.move_p4[ply] = Pattern4::None;
@@ -1523,9 +1532,12 @@ impl<'a> Worker<'a> {
             return 0;
         }
         let killers = self.killers[ply];
-        let counter = stone(self.board.last_move()).map_or((Pos::NONE, Pattern4::None), |last| {
-            self.counters[them as usize][last.index()]
-        });
+        let counter = self
+            .board
+            .stone_of(them, 0)
+            .map_or((Pos::NONE, Pattern4::None), |last| {
+                self.counters[them as usize][last.index()]
+            });
         for m in list.iter_mut() {
             if Some(m.pos) == tt_move {
                 m.score = i32::MAX;
@@ -1633,8 +1645,14 @@ impl<'a> Worker<'a> {
                 && depth <= self.p.distract_depth
                 && best > -MATE_BOUND
                 && self.board.p4(pos, them) < Pattern4::EBlock4
-                && stone(self.board.recent_move(0)).is_some_and(|m| chebyshev(pos, m) > distract_opponent)
-                && stone(self.board.recent_move(1)).is_some_and(|m| chebyshev(pos, m) > distract_self)
+                && self
+                    .board
+                    .stone_of(them, 0)
+                    .is_some_and(|m| chebyshev(pos, m) > distract_opponent)
+                && self
+                    .board
+                    .stone_of(us, 0)
+                    .is_some_and(|m| chebyshev(pos, m) > distract_self)
             {
                 continue;
             }
@@ -1711,7 +1729,7 @@ impl<'a> Worker<'a> {
             } else if extension == 0 && !singular_tried && Some(pos) == tt_move && ply < self.extension_limit() {
                 extension = if PV { self.p.ext_tt_pv } else { self.p.ext_tt };
                 if self.board.p4(pos, us) >= Pattern4::EBlock4
-                    && let Some(last) = stone(self.board.recent_move(1))
+                    && let Some(last) = self.board.stone_of(us, 0)
                 {
                     let distance = chebyshev(pos, last);
                     if distance <= 4 {
@@ -1757,17 +1775,17 @@ impl<'a> Worker<'a> {
                     if self.p.lmr_continuous != 0 && !in_threat && ply >= 2 && self.move_p4[ply - 2] >= Pattern4::HFlex3
                     {
                         let p4 = self.move_p4[ply];
-                        let near = stone(self.board.recent_move(2)).is_some_and(|m| chebyshev(pos, m) <= 4);
+                        // Played already: our previous stone is one back.
+                        let near = self.board.stone_of(us, 1).is_some_and(|m| chebyshev(pos, m) <= 4);
                         if p4 >= Pattern4::HFlex3 || near && p4 >= Pattern4::JFlex2x2 {
                             r -= self.p.lmr_continuous;
                         }
                     }
                     if useless {
-                        let reach = self.p.useless_distance;
-                        let far = |m: Option<Pos>| m.is_none_or(|m| chebyshev(pos, m) > reach);
-                        let back = self.p.useless_fix.clamp(0, 1) as usize;
-                        r += self.p.useless_far_opponent * far(stone(self.board.recent_move(back))) as i32
-                            + self.p.useless_far_own * far(stone(self.board.recent_move(back + 1))) as i32;
+                        let (far_opponent, far_own) =
+                            useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix > 0);
+                        r +=
+                            self.p.useless_far_opponent * far_opponent as i32 + self.p.useless_far_own * far_own as i32;
                     }
                     // In hundredths: the table unrounded when lmr_frac is on,
                     // the adjustments whole plies.
@@ -1821,7 +1839,7 @@ impl<'a> Worker<'a> {
                     }
                     if v >= beta {
                         // Not after a four: the reply was forced.
-                        if let Some(last) = stone(self.board.last_move())
+                        if let Some(last) = self.board.stone_of(them, 0)
                             && self.board.p4_count(them, Pattern4::AFive) == 0
                         {
                             self.counters[them as usize][last.index()] = (pos, self.board.p4(pos, us));
@@ -2020,7 +2038,7 @@ impl<'a> Worker<'a> {
         movegen::generate_fours(&mut self.board, &mut list);
         // Rapfi's quiescent VCF only continues next to the attacker's own
         // last move: within two cells, or four along a line.
-        if let Some(last) = stone(self.board.recent_move(1)) {
+        if let Some(last) = self.board.stone_of(us, 0) {
             let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
             list.retain(|m| near_last(m.pos, last, square, line));
         }
@@ -2238,6 +2256,22 @@ mod tests {
         let result = best(&board, 6);
         assert!(result.value >= MATE_BOUND, "{result:?}");
         assert_eq!(board.side_to_move(), Color::Black);
+    }
+
+    #[test]
+    fn useless_far_measures_from_the_right_stones() {
+        // Black (7, 7), White (0, 0), then Black plays (8, 8): the
+        // opponent's last stone is far, Black's previous one is near.
+        let board = board_with(&[(7, 7), (0, 0), (8, 8)]);
+        let pos = Pos::new(8, 8);
+        assert_eq!(useless_far(&board, pos, 4, true), (true, false));
+        // The measures before useless_fix: from the move itself, then from
+        // the opponent's last stone.
+        assert_eq!(useless_far(&board, pos, 4, false), (false, true));
+        // White plays (8, 8) next to Black's last stone (7, 7), far from
+        // its own previous one (0, 0).
+        let board = board_with(&[(0, 14), (0, 0), (7, 7), (8, 8)]);
+        assert_eq!(useless_far(&board, pos, 4, true), (false, true));
     }
 
     #[test]
