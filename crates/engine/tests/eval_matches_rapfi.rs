@@ -4,7 +4,8 @@
 //! a threat term was ported or changed wrongly.
 //!
 //! If the evaluation is deliberately changed away from Rapfi's (tuned
-//! weights, new terms), update the bounds here and say why.
+//! weights, new terms), update the bounds here and say why. The positions
+//! are freestyle only.
 
 use tengen_engine::{Board, Color, Pos, Rule};
 
@@ -21,7 +22,11 @@ fn positions() -> Vec<(f64, Board)> {
             let mut board = Board::with_rule(15, Rule::Freestyle);
             for w in words {
                 let (x, y) = w.split_once(',').unwrap();
-                board.play(Pos::new(x.parse().unwrap(), y.parse().unwrap()));
+                let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
+                let pos = Pos::new(x, y);
+                // Play checks legality only in debug builds.
+                assert!(x < 15 && y < 15 && board.is_empty(pos), "illegal move {w} in: {line}");
+                board.play(pos);
             }
             (rapfi, board)
         })
@@ -56,6 +61,13 @@ fn evaluation_matches_rapfi_up_to_scale() {
         (slope / EXPECTED_SLOPE - 1.0).abs() < 0.05,
         "slope {slope:.3}, expected {EXPECTED_SLOPE:.3}"
     );
+    // No single position far off the line: a term wrong in only a few
+    // positions (say one threat entry) barely moves the correlation.
+    let worst = pairs
+        .iter()
+        .map(|&(r, t)| (t - mt - slope * (r - mr)).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 140.0, "largest residual {worst:.0}");
     // Where Rapfi sees a clear edge, we must see the same side ahead.
     let flipped: Vec<_> = pairs
         .iter()
