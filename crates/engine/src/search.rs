@@ -2172,19 +2172,20 @@ mod tests {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
     }
 
-    /// Late move reduction parameters with every adjustment switched on at
-    /// a whole ply, independent of the tuned defaults.
+    /// Late move reduction parameters with a distinct weight (in plies) for
+    /// each adjustment, so a crossed wire shows, independent of the tuned
+    /// defaults.
     fn lmr_params(extra: &str) -> Params {
-        let base = "lmr_frac=0,lmr_min=0,lmr_cut_node=1,lmr_tt_pv=1,lmr_improving=1,lmr_threat=1,\
-lmr_continuous=1,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=1,useless_far_own=1";
+        let base = "lmr_frac=0,lmr_min=-100,lmr_cut_node=1,lmr_tt_pv=2,lmr_improving=4,lmr_threat=8,\
+lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64";
         Params::parse(&format!("{base},{extra}")).unwrap()
     }
 
     fn late_move() -> LateMove {
         LateMove {
-            table: 2,
-            table_frac: 250,
-            new_fdepth: 8 * PLY,
+            table: 200,
+            table_frac: 20_050,
+            new_fdepth: 1000 * PLY,
             ..LateMove::default()
         }
     }
@@ -2193,35 +2194,58 @@ lmr_continuous=1,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=1,useless
     fn lmr_adjustments_point_the_right_way() {
         let p = lmr_params("");
         let plain = p.lmr(&late_move());
-        assert_eq!(plain, 2 * PLY);
+        assert_eq!(plain, 200 * PLY);
         let r = |f: &dyn Fn(&mut LateMove)| {
             let mut m = late_move();
             f(&mut m);
-            p.lmr(&m)
+            p.lmr(&m) - plain
         };
-        // More reduction where the move is less likely to matter.
-        assert_eq!(r(&|m| m.cut_node = true), plain + PLY);
-        assert_eq!(r(&|m| m.far = (true, true)), plain + 2 * PLY);
-        // A killer is not reduced more for being at a cut node.
-        assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), plain);
-        // Less where it is more likely to.
-        for less in [
-            r(&|m| m.tt_pv = true),
-            r(&|m| m.improving = true),
-            r(&|m| m.threat = true),
-            r(&|m| m.continuous = true),
-            r(&|m| m.stat = 1000),
-        ] {
-            assert_eq!(less, plain - PLY);
-        }
-        assert_eq!(r(&|m| m.stat = -1000), plain + PLY);
+        // More reduction where the move is less likely to matter, less
+        // where it is more likely to; each by its own weight.
+        assert_eq!(r(&|m| m.cut_node = true), PLY);
+        assert_eq!(r(&|m| m.far = (true, false)), 32 * PLY);
+        assert_eq!(r(&|m| m.far = (false, true)), 64 * PLY);
+        assert_eq!(r(&|m| m.tt_pv = true), -2 * PLY);
+        assert_eq!(r(&|m| m.improving = true), -4 * PLY);
+        assert_eq!(r(&|m| m.threat = true), -8 * PLY);
+        assert_eq!(r(&|m| m.continuous = true), -16 * PLY);
+        // A killer is not reduced more for being at a cut node, and a
+        // killer elsewhere is not reduced less.
+        assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
+        assert_eq!(r(&|m| m.killer = true), 0);
+        // The history statistic, less its bias, in whole units of
+        // lmr_history, truncated toward zero.
+        assert_eq!(r(&|m| m.stat = 1999), -PLY);
+        assert_eq!(r(&|m| m.stat = -1999), PLY);
+        let biased = lmr_params("lmr_stat_bias=-600");
+        assert_eq!(
+            biased.lmr(&LateMove {
+                stat: 1499,
+                ..late_move()
+            }) - plain,
+            -2 * PLY
+        );
+        assert_eq!(
+            biased.lmr(&LateMove {
+                stat: -1499,
+                ..late_move()
+            }) - plain,
+            0
+        );
+        // A zero divisor counts as one.
+        assert_eq!(
+            lmr_params("lmr_history=0").lmr(&LateMove { stat: 3, ..late_move() }) - plain,
+            -3 * PLY
+        );
     }
 
     #[test]
     fn lmr_leaves_at_least_one_ply_and_extends_by_at_most_lmr_min() {
-        for lmr_min in [0, -50, -100, -300] {
+        for lmr_min in [50, 0, -50, -100, -300] {
+            // Positive values reduce nothing more; extension stops at a ply.
+            let floor = lmr_min.clamp(-PLY, 0);
             let p = lmr_params(&format!("lmr_min={lmr_min}"));
-            for new_fdepth in [PLY, 2 * PLY, 5 * PLY + 50, 20 * PLY] {
+            for new_fdepth in [50, PLY, 2 * PLY, 5 * PLY + 50, 20 * PLY] {
                 for table in 0..8 {
                     for stat in [-50_000, -2000, 0, 2000, 50_000] {
                         let m = LateMove {
@@ -2232,15 +2256,24 @@ lmr_continuous=1,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=1,useless
                             ..LateMove::default()
                         };
                         let r = p.lmr(&m);
-                        assert!(r >= lmr_min.max(-PLY), "{r} below {lmr_min}");
+                        assert!(r >= floor, "{r} below {floor}");
                         assert!(
-                            r <= (new_fdepth - PLY).max(lmr_min.max(-PLY)),
+                            r <= (new_fdepth - PLY).max(floor),
                             "{r} leaves less than a ply of {new_fdepth}"
                         );
                     }
                 }
             }
         }
+        // Less than a ply left: no reduction, or the extension lmr_min allows.
+        let short = LateMove {
+            table: 3,
+            table_frac: 300,
+            new_fdepth: 50,
+            ..LateMove::default()
+        };
+        assert_eq!(lmr_params("lmr_min=0").lmr(&short), 0);
+        assert_eq!(lmr_params("lmr_min=-100").lmr(&short), -50);
     }
 
     #[test]
@@ -2250,28 +2283,35 @@ lmr_continuous=1,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=1,useless
             table: 2,
             table_frac: 271,
             tt_pv: true,
-            ..late_move()
+            new_fdepth: 10 * PLY,
+            ..LateMove::default()
         };
-        assert_eq!(p.lmr(&m), 271 - 30 - PLY);
+        assert_eq!(p.lmr(&m), 271 - 30 - 2 * PLY);
     }
 
     #[test]
     fn lmr_research_depth_follows_the_margins() {
-        let p = Params::parse("lmr_deeper=40,lmr_deeper_slope=10,lmr_deeper2=500,lmr_deeper2_slope=0,lmr_shallower=2")
+        let p = Params::parse("lmr_deeper=40,lmr_deeper_slope=10,lmr_deeper2=500,lmr_deeper2_slope=30,lmr_shallower=2")
             .unwrap();
-        let (fdepth, r) = (6 * PLY, 2 * PLY);
-        // The margin for one ply more is 40 + 10 per ply reduced = 60.
+        // Reduced by 2.5 plies from 6: one ply more past 40 + 10 * 2.5 = 65,
+        // two past 65 + 500 + 30 * 2.5 = 640.
+        let (fdepth, r) = (6 * PLY, 250);
         let research = |over_alpha, over_best, extend| p.lmr_research(over_alpha, over_best, r, fdepth, extend);
-        assert_eq!(research(60, 100, true), fdepth);
-        assert_eq!(research(61, 100, true), fdepth + PLY);
-        assert_eq!(research(560, 600, true), fdepth + PLY);
-        assert_eq!(research(561, 600, true), fdepth + 2 * PLY);
+        assert_eq!(research(65, 100, true), fdepth);
+        assert_eq!(research(66, 100, true), fdepth + PLY);
+        assert_eq!(research(640, 700, true), fdepth + PLY);
+        assert_eq!(research(641, 700, true), fdepth + 2 * PLY);
         // Not past the extension limit.
-        assert_eq!(research(561, 600, false), fdepth);
+        assert_eq!(research(641, 700, false), fdepth);
         // Barely better than the best so far: a ply less (2 per ply of depth).
         assert_eq!(research(5, 11, true), fdepth - PLY);
         assert_eq!(research(5, 12, true), fdepth);
-        // Switched off.
+        // Both at once.
+        let both = Params::parse("lmr_deeper=40,lmr_deeper_slope=0,lmr_deeper2=0,lmr_shallower=20").unwrap();
+        assert_eq!(both.lmr_research(50, 100, r, fdepth, true), fdepth);
+        // The second ply switched off on its own, then everything.
+        let one = Params::parse("lmr_deeper=40,lmr_deeper_slope=0,lmr_deeper2=0,lmr_shallower=0").unwrap();
+        assert_eq!(one.lmr_research(10_000, 10_000, r, fdepth, true), fdepth + PLY);
         let off = Params::parse("lmr_deeper=0,lmr_shallower=0").unwrap();
         assert_eq!(off.lmr_research(10_000, 10_000, r, fdepth, true), fdepth);
     }
