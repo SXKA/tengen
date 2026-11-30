@@ -515,6 +515,17 @@ fn reductions_frac() -> &'static [[i32; 64]; 64] {
     })
 }
 
+impl Params {
+    /// Rapfi's PV table-move reduction for `fdepth` left (hundredths) and a
+    /// table entry of `tt_depth` plies: in hundredths, never negative,
+    /// at most `tt_pv_reduce_max`, and always less than `fdepth`.
+    fn tt_pv_reduction(&self, fdepth: i32, tt_depth: i32) -> i32 {
+        ((fdepth - tt_depth * PLY) * self.tt_pv_reduce / 100)
+            .clamp(0, self.tt_pv_reduce_max.max(0))
+            .min(fdepth - 1)
+    }
+}
+
 /// Defines [`Params`]: each field with its documentation and default.
 macro_rules! params {
     ($($(#[$doc:meta])* $name:ident = $default:expr,)*) => {
@@ -688,6 +699,13 @@ params! {
     lmr_four = 1,
     /// Internal iterative reduction: plies less without a table move.
     iir_reduction = 1,
+    /// Rapfi's PV table-move reduction: at a PV node whose table entry is
+    /// shallower than the depth left (a line not chosen for some
+    /// iterations), search this many hundredths of a ply less per ply of
+    /// difference (0: off; Rapfi 19).
+    tt_pv_reduce = 0,
+    /// The most `tt_pv_reduce` takes, in hundredths (Rapfi 360).
+    tt_pv_reduce_max = 360,
     /// Fail-high reduction: plies less for a quiet move when the static
     /// evaluation is far above beta at a cut node.
     fail_high_reduction = 1,
@@ -1511,6 +1529,12 @@ impl<'a> Worker<'a> {
         };
         let mut fdepth = fdepth - (depth - iir_depth) * PLY;
         let mut depth = iir_depth;
+        if PV && depth > 1 && self.p.tt_pv_reduce != 0 {
+            if let Some(e) = tte.filter(|_| tt_move.is_some()) {
+                fdepth -= self.p.tt_pv_reduction(fdepth, e.depth);
+                depth = (fdepth / PLY).max(1);
+            }
+        }
 
         let mut list = std::mem::take(&mut self.lists[ply]);
         let kind = movegen::generate(&mut self.board, &mut list);
@@ -2116,6 +2140,19 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    #[test]
+    fn tt_pv_reduction_follows_rapfi() {
+        let p = Params::parse("tt_pv_reduce=19,tt_pv_reduce_max=360").unwrap();
+        // 0.19 ply per ply the entry is shallower, up to 3.6 plies.
+        assert_eq!(p.tt_pv_reduction(10 * PLY, 9), 19);
+        assert_eq!(p.tt_pv_reduction(10 * PLY + 50, 5), 104);
+        assert_eq!(p.tt_pv_reduction(40 * PLY, 0), 360);
+        // A deeper entry reduces nothing; something is always left.
+        assert_eq!(p.tt_pv_reduction(5 * PLY, 9), 0);
+        let steep = Params::parse("tt_pv_reduce=200,tt_pv_reduce_max=1000").unwrap();
+        assert_eq!(steep.tt_pv_reduction(2 * PLY, 0), 2 * PLY - 1);
     }
 
     #[test]
