@@ -91,6 +91,8 @@ fn chebyshev(a: Pos, b: Pos) -> i32 {
         .max((a.y() as i32 - b.y() as i32).abs())
 }
 
+/// Read a stored score at a node `ply` plies from the root: mate scores
+/// back relative to the root.
 fn value_from_tt(v: Value, ply: usize) -> Value {
     if v >= MATE_BOUND {
         v - ply as Value
@@ -2192,6 +2194,32 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    #[test]
+    fn mate_scores_move_with_the_node_that_stores_them() {
+        for ply in [0, 1, 7, 40] {
+            // A win in 5 plies from the node, stored at `ply`, is a win in
+            // 5 plies from wherever the same position is met again.
+            for (v, distance) in [(mate_in(ply + 5), 5), (mated_in(ply + 4), 4)] {
+                let stored = value_to_tt(v, ply);
+                assert_eq!(value_from_tt(stored, ply), v);
+                for again in [0, 3, 60] {
+                    let back = value_from_tt(stored, again);
+                    let expected = if v > 0 {
+                        mate_in(again + distance)
+                    } else {
+                        mated_in(again + distance)
+                    };
+                    assert_eq!(back, expected, "stored at {ply}, read at {again}");
+                }
+            }
+            // Other scores are stored as they are.
+            for v in [0, 1, -1, 500, -500, MATE_BOUND - 1, -(MATE_BOUND - 1)] {
+                assert_eq!(value_to_tt(v, ply), v);
+                assert_eq!(value_from_tt(v, ply), v);
+            }
+        }
     }
 
     /// Late move reduction parameters with a distinct weight (in plies) for
