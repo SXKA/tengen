@@ -515,6 +515,78 @@ fn reductions_frac() -> &'static [[i32; 64]; 64] {
     })
 }
 
+/// What late move reduction weighs about a move searched after the first.
+#[derive(Clone, Copy, Debug, Default)]
+struct LateMove {
+    /// The reduction table's entry for the depth and move number, in plies.
+    table: i32,
+    /// The same entry unrounded, in hundredths of a ply.
+    table_frac: i32,
+    cut_node: bool,
+    /// A killer that is not a threat, outside a threat (`lmr_killer_cut`).
+    killer: bool,
+    tt_pv: bool,
+    improving: bool,
+    /// The move's history statistic, before `lmr_stat_bias`.
+    stat: i32,
+    /// Makes a three or better, or answers a threat.
+    threat: bool,
+    /// Continues the attack of our move two plies back (`lmr_continuous`).
+    continuous: bool,
+    /// For a useless move: far from the opponent's last stone, far from our
+    /// own (`useless_far`).
+    far: (bool, bool),
+    /// The depth the move would be searched to without reduction, in
+    /// hundredths of a ply.
+    new_fdepth: i32,
+}
+
+impl Params {
+    /// The late move reduction of `m`, in hundredths of a ply: never so
+    /// much that less than one ply is left.
+    fn lmr(&self, m: &LateMove) -> i32 {
+        let mut r = m.table;
+        r += (m.cut_node && !m.killer) as i32 * self.lmr_cut_node;
+        r -= m.tt_pv as i32 * self.lmr_tt_pv + m.improving as i32 * self.lmr_improving;
+        r -= (m.stat - self.lmr_stat_bias) / self.lmr_history.max(1);
+        r -= m.threat as i32 * self.lmr_threat;
+        r -= m.continuous as i32 * self.lmr_continuous;
+        r += self.useless_far_opponent * m.far.0 as i32 + self.useless_far_own * m.far.1 as i32;
+        // In hundredths: the table unrounded when lmr_frac is on, the
+        // adjustments whole plies.
+        r = if self.lmr_frac != 0 {
+            m.table_frac - self.lmr_frac_bias + (r - m.table) * PLY
+        } else {
+            r * PLY
+        };
+        // Down to one ply (none left if the move is already at one).
+        r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0))
+    }
+
+    /// The depth to search again a move whose reduced search by `r` beat
+    /// alpha by `over_alpha` and the best value so far by `over_best`:
+    /// deeper when it beat alpha by a margin, a ply shallower when it
+    /// barely beat the best (Rapfi's and Stockfish's re-searches). The best
+    /// value never exceeds alpha, so `over_best >= over_alpha > 0`.
+    fn lmr_research(&self, over_alpha: Value, over_best: Value, r: i32, new_fdepth: i32, may_extend: bool) -> i32 {
+        debug_assert!(over_best >= over_alpha && over_alpha > 0);
+        let mut full = new_fdepth;
+        if self.lmr_deeper != 0 && may_extend {
+            let deeper = self.lmr_deeper + self.lmr_deeper_slope * r / PLY;
+            if over_alpha > deeper {
+                full += PLY;
+                if self.lmr_deeper2 != 0 && over_alpha > deeper + self.lmr_deeper2 + self.lmr_deeper2_slope * r / PLY {
+                    full += PLY;
+                }
+            }
+        }
+        if over_best < self.lmr_shallower * new_fdepth / PLY {
+            full -= PLY;
+        }
+        full
+    }
+}
+
 /// Defines [`Params`]: each field with its documentation and default.
 macro_rules! params {
     ($($(#[$doc:meta])* $name:ident = $default:expr,)*) => {
@@ -1757,65 +1829,47 @@ impl<'a> Worker<'a> {
                 let mut r = 0;
                 if depth >= self.p.lmr_depth && !four {
                     let (d, m) = (depth.min(63) as usize, (move_count as usize).min(63));
-                    let table = reductions()[d][m] as i32;
-                    r = table;
                     let killer = self.p.lmr_killer_cut != 0
                         && !in_threat
                         && self.killers[ply].contains(&pos)
                         && self.board.p4(pos, us) < Pattern4::HFlex3;
-                    r += (cut_node && !killer) as i32 * self.p.lmr_cut_node;
-                    r -= tt_pv as i32 * self.p.lmr_tt_pv + improving as i32 * self.p.lmr_improving;
-                    let stat = self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
-                        + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024
-                        - self.p.lmr_stat_bias;
-                    r -= stat / self.p.lmr_history.max(1);
-                    // Our threes are reduced a ply less; blocks of the
-                    // opponent's threes as much as quiet moves.
-                    r -= (forced || self.board.p4(pos, us) >= Pattern4::HFlex3) as i32 * self.p.lmr_threat;
-                    if self.p.lmr_continuous != 0 && !in_threat && ply >= 2 && self.move_p4[ply - 2] >= Pattern4::HFlex3
-                    {
-                        let p4 = self.move_p4[ply];
-                        // Played already: our previous stone is one back.
-                        let near = self.board.stone_of(us, 1).is_some_and(|m| chebyshev(pos, m) <= 4);
-                        if p4 >= Pattern4::HFlex3 || near && p4 >= Pattern4::JFlex2x2 {
-                            r -= self.p.lmr_continuous;
-                        }
-                    }
-                    if useless {
-                        let (far_opponent, far_own) =
-                            useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix > 0);
-                        r +=
-                            self.p.useless_far_opponent * far_opponent as i32 + self.p.useless_far_own * far_own as i32;
-                    }
-                    // In hundredths: the table unrounded when lmr_frac is on,
-                    // the adjustments whole plies.
-                    r = if self.p.lmr_frac != 0 {
-                        reductions_frac()[d][m] - self.p.lmr_frac_bias + (r - table) * PLY
+                    let continuous = self.p.lmr_continuous != 0
+                        && !in_threat
+                        && ply >= 2
+                        && self.move_p4[ply - 2] >= Pattern4::HFlex3
+                        && {
+                            let p4 = self.move_p4[ply];
+                            // Played already: our previous stone is one back.
+                            let near = self.board.stone_of(us, 1).is_some_and(|m| chebyshev(pos, m) <= 4);
+                            p4 >= Pattern4::HFlex3 || near && p4 >= Pattern4::JFlex2x2
+                        };
+                    let far = if useless {
+                        useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix > 0)
                     } else {
-                        r * PLY
+                        (false, false)
                     };
-                    // Down to one ply (none left if the move is already at one).
-                    r = r.min(new_fdepth - PLY).max(self.p.lmr_min.clamp(-PLY, 0));
+                    r = self.p.lmr(&LateMove {
+                        table: reductions()[d][m] as i32,
+                        table_frac: reductions_frac()[d][m],
+                        cut_node,
+                        killer,
+                        tt_pv,
+                        improving,
+                        stat: self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
+                            + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024,
+                        // Our threes are reduced a ply less; blocks of the
+                        // opponent's threes as much as quiet moves.
+                        threat: forced || self.board.p4(pos, us) >= Pattern4::HFlex3,
+                        continuous,
+                        far,
+                        new_fdepth,
+                    });
                 }
                 v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
                 if v > alpha && r > 0 {
-                    // Rapfi's (and Stockfish's) deeper and shallower
-                    // re-searches.
-                    let p = &self.p;
-                    let mut full = new_fdepth;
-                    if p.lmr_deeper != 0 && ply < self.extension_limit() {
-                        let deeper = p.lmr_deeper + p.lmr_deeper_slope * r / PLY;
-                        if v > alpha + deeper {
-                            full += PLY;
-                            if p.lmr_deeper2 != 0 && v > alpha + deeper + p.lmr_deeper2 + p.lmr_deeper2_slope * r / PLY
-                            {
-                                full += PLY;
-                            }
-                        }
-                    }
-                    if v < best + p.lmr_shallower * new_fdepth / PLY {
-                        full -= PLY;
-                    }
+                    let full = self
+                        .p
+                        .lmr_research(v - alpha, v - best, r, new_fdepth, ply < self.extension_limit());
                     if full > new_fdepth - r {
                         v = -self.search::<false>(-alpha - 1, -alpha, full, ply + 1, !cut_node);
                     }
@@ -2116,6 +2170,150 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    /// Late move reduction parameters with a distinct weight (in plies) for
+    /// each adjustment, so a crossed wire shows, independent of the tuned
+    /// defaults.
+    fn lmr_params(extra: &str) -> Params {
+        let base = "lmr_frac=0,lmr_min=-100,lmr_cut_node=1,lmr_tt_pv=2,lmr_improving=4,lmr_threat=8,\
+lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64";
+        Params::parse(&format!("{base},{extra}")).unwrap()
+    }
+
+    fn late_move() -> LateMove {
+        LateMove {
+            table: 200,
+            table_frac: 20_050,
+            new_fdepth: 1000 * PLY,
+            ..LateMove::default()
+        }
+    }
+
+    #[test]
+    fn lmr_adjustments_point_the_right_way() {
+        let p = lmr_params("");
+        let plain = p.lmr(&late_move());
+        assert_eq!(plain, 200 * PLY);
+        let r = |f: &dyn Fn(&mut LateMove)| {
+            let mut m = late_move();
+            f(&mut m);
+            p.lmr(&m) - plain
+        };
+        // More reduction where the move is less likely to matter, less
+        // where it is more likely to; each by its own weight.
+        assert_eq!(r(&|m| m.cut_node = true), PLY);
+        assert_eq!(r(&|m| m.far = (true, false)), 32 * PLY);
+        assert_eq!(r(&|m| m.far = (false, true)), 64 * PLY);
+        assert_eq!(r(&|m| m.tt_pv = true), -2 * PLY);
+        assert_eq!(r(&|m| m.improving = true), -4 * PLY);
+        assert_eq!(r(&|m| m.threat = true), -8 * PLY);
+        assert_eq!(r(&|m| m.continuous = true), -16 * PLY);
+        // A killer is not reduced more for being at a cut node, and a
+        // killer elsewhere is not reduced less.
+        assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
+        assert_eq!(r(&|m| m.killer = true), 0);
+        // The history statistic, less its bias, in whole units of
+        // lmr_history, truncated toward zero.
+        assert_eq!(r(&|m| m.stat = 1999), -PLY);
+        assert_eq!(r(&|m| m.stat = -1999), PLY);
+        let biased = lmr_params("lmr_stat_bias=-600");
+        assert_eq!(
+            biased.lmr(&LateMove {
+                stat: 1499,
+                ..late_move()
+            }) - plain,
+            -2 * PLY
+        );
+        assert_eq!(
+            biased.lmr(&LateMove {
+                stat: -1499,
+                ..late_move()
+            }) - plain,
+            0
+        );
+        // A zero divisor counts as one.
+        assert_eq!(
+            lmr_params("lmr_history=0").lmr(&LateMove { stat: 3, ..late_move() }) - plain,
+            -3 * PLY
+        );
+    }
+
+    #[test]
+    fn lmr_leaves_at_least_one_ply_and_extends_by_at_most_lmr_min() {
+        for lmr_min in [50, 0, -50, -100, -300] {
+            // Positive values reduce nothing more; extension stops at a ply.
+            let floor = lmr_min.clamp(-PLY, 0);
+            let p = lmr_params(&format!("lmr_min={lmr_min}"));
+            for new_fdepth in [50, PLY, 2 * PLY, 5 * PLY + 50, 20 * PLY] {
+                for table in 0..8 {
+                    for stat in [-50_000, -2000, 0, 2000, 50_000] {
+                        let m = LateMove {
+                            table,
+                            table_frac: table * PLY,
+                            stat,
+                            new_fdepth,
+                            ..LateMove::default()
+                        };
+                        let r = p.lmr(&m);
+                        assert!(r >= floor, "{r} below {floor}");
+                        assert!(
+                            r <= (new_fdepth - PLY).max(floor),
+                            "{r} leaves less than a ply of {new_fdepth}"
+                        );
+                    }
+                }
+            }
+        }
+        // Less than a ply left: no reduction, or the extension lmr_min allows.
+        let short = LateMove {
+            table: 3,
+            table_frac: 300,
+            new_fdepth: 50,
+            ..LateMove::default()
+        };
+        assert_eq!(lmr_params("lmr_min=0").lmr(&short), 0);
+        assert_eq!(lmr_params("lmr_min=-100").lmr(&short), -50);
+    }
+
+    #[test]
+    fn fractional_lmr_keeps_the_table_unrounded() {
+        let p = lmr_params("lmr_frac=1,lmr_frac_bias=30");
+        let m = LateMove {
+            table: 2,
+            table_frac: 271,
+            tt_pv: true,
+            new_fdepth: 10 * PLY,
+            ..LateMove::default()
+        };
+        assert_eq!(p.lmr(&m), 271 - 30 - 2 * PLY);
+    }
+
+    #[test]
+    fn lmr_research_depth_follows_the_margins() {
+        let p = Params::parse("lmr_deeper=40,lmr_deeper_slope=10,lmr_deeper2=500,lmr_deeper2_slope=30,lmr_shallower=2")
+            .unwrap();
+        // Reduced by 2.5 plies from 6: one ply more past 40 + 10 * 2.5 = 65,
+        // two past 65 + 500 + 30 * 2.5 = 640.
+        let (fdepth, r) = (6 * PLY, 250);
+        let research = |over_alpha, over_best, extend| p.lmr_research(over_alpha, over_best, r, fdepth, extend);
+        assert_eq!(research(65, 100, true), fdepth);
+        assert_eq!(research(66, 100, true), fdepth + PLY);
+        assert_eq!(research(640, 700, true), fdepth + PLY);
+        assert_eq!(research(641, 700, true), fdepth + 2 * PLY);
+        // Not past the extension limit.
+        assert_eq!(research(641, 700, false), fdepth);
+        // Barely better than the best so far: a ply less (2 per ply of depth).
+        assert_eq!(research(5, 11, true), fdepth - PLY);
+        assert_eq!(research(5, 12, true), fdepth);
+        // Both at once.
+        let both = Params::parse("lmr_deeper=40,lmr_deeper_slope=0,lmr_deeper2=0,lmr_shallower=20").unwrap();
+        assert_eq!(both.lmr_research(50, 100, r, fdepth, true), fdepth);
+        // The second ply switched off on its own, then everything.
+        let one = Params::parse("lmr_deeper=40,lmr_deeper_slope=0,lmr_deeper2=0,lmr_shallower=0").unwrap();
+        assert_eq!(one.lmr_research(10_000, 10_000, r, fdepth, true), fdepth + PLY);
+        let off = Params::parse("lmr_deeper=0,lmr_shallower=0").unwrap();
+        assert_eq!(off.lmr_research(10_000, 10_000, r, fdepth, true), fdepth);
     }
 
     #[test]
