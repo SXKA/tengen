@@ -1783,7 +1783,7 @@ impl<'a> Worker<'a> {
                     }
                     if useless {
                         let (far_opponent, far_own) =
-                            useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix != 0);
+                            useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix > 0);
                         r +=
                             self.p.useless_far_opponent * far_opponent as i32 + self.p.useless_far_own * far_own as i32;
                     }

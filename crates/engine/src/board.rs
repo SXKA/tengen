@@ -1660,6 +1660,13 @@ pub(crate) mod tests {
         assert_eq!(board.stone_of(Color::White, 0), None);
         assert_eq!(board.stone_of(Color::White, 1), Some(b));
         assert_eq!(board.stone_of(Color::Black, 0), Some(c));
+        // The side to move's own last entry a pass: White passed, Black
+        // played, White to move again.
+        board.play(Pos::new(9, 9));
+        assert_eq!(board.stone_of(Color::White, 0), None);
+        assert_eq!(board.stone_of(Color::White, 1), Some(b));
+        assert_eq!(board.stone_of(Color::Black, 0), Some(Pos::new(9, 9)));
+        board.undo();
         board.undo_pass();
         board.undo();
         assert_eq!(board.stone_of(Color::Black, 0), Some(a));
