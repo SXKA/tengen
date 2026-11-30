@@ -585,6 +585,41 @@ impl Params {
         }
         full
     }
+
+    /// Reverse futility: how far above beta the static evaluation must be
+    /// to return it at `depth`; less when `improving`, more per ply at a
+    /// cut node with no table entry (`no_tt_cut`).
+    fn rfp_margin(&self, depth: i32, improving: bool, no_tt_cut: bool) -> Value {
+        let per_ply = self.rfp_margin - self.rfp_no_tt * no_tt_cut as i32;
+        (per_ply * (depth - self.rfp_offset) - self.rfp_improving * improving as i32).max(0)
+    }
+
+    /// Razoring: how far below alpha the static evaluation must be at
+    /// `depth` to trust quiescence.
+    fn razor_margin(&self, depth: i32) -> Value {
+        self.razor_base + self.razor_margin * depth
+    }
+
+    /// Futility pruning: what a quiet move with ordering score `score` may
+    /// add to the static evaluation at `depth`.
+    fn futility_margin(&self, depth: i32, score: i32) -> Value {
+        self.futility_base
+            + self.futility_margin * depth
+            + score.min(self.futility_score_cap) / self.futility_score_div.max(1)
+    }
+
+    /// Late move pruning: how many moves are searched at `depth` (Rapfi's
+    /// move-count pruning, growing as depth^(lmp_power / 100) so it prunes
+    /// at every depth), half when not `improving`, fewer at shallow depth
+    /// unless `in_threat`, where a third block may be the only one.
+    fn lmp_limit(&self, depth: i32, improving: bool, in_threat: bool) -> i32 {
+        let mut limit =
+            (self.lmp_base + (depth.max(0) as f64).powf(self.lmp_power as f64 / 100.0) as i32) / (2 - improving as i32);
+        if depth <= self.lmp_shallow_depth && !in_threat {
+            limit = (limit - self.lmp_shallow_less).max(1);
+        }
+        limit
+    }
 }
 
 /// Defines [`Params`]: each field with its documentation and default.
@@ -1515,13 +1550,11 @@ impl<'a> Worker<'a> {
         if !PV && !in_threat && excluded == Pos::NONE && static_eval.abs() < MATE_BOUND {
             // Reverse futility: far above beta with shallow depth left.
             let p = &self.p;
-            let per_ply = p.rfp_margin - p.rfp_no_tt * (cut_node && tte.is_none()) as i32;
-            let margin = (per_ply * (depth - p.rfp_offset) - p.rfp_improving * improving as i32).max(0);
-            if depth <= p.rfp_depth && static_eval - margin >= beta {
+            if depth <= p.rfp_depth && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta {
                 return static_eval;
             }
             // Razoring: far below alpha, and no forcing win changes that.
-            if depth <= p.razor_depth && static_eval + p.razor_base + p.razor_margin * depth <= alpha {
+            if depth <= p.razor_depth && static_eval + p.razor_margin(depth) <= alpha {
                 let v = self.qsearch(alpha, alpha + 1, ply, 0);
                 if v <= alpha || self.p.razor_verify == 0 {
                     return v;
@@ -1647,12 +1680,7 @@ impl<'a> Worker<'a> {
         let mut attack_count = 0;
         // Rapfi's move-count pruning: the limit grows as depth^1.3, so it
         // keeps pruning at every depth, not only near the leaves.
-        let mut lmp_limit = (self.p.lmp_base + (depth.max(0) as f64).powf(self.p.lmp_power as f64 / 100.0) as i32)
-            / (2 - improving as i32);
-        // Not against a threat, where a third block may be the only one.
-        if depth <= self.p.lmp_shallow_depth && !in_threat {
-            lmp_limit = (lmp_limit - self.p.lmp_shallow_less).max(1);
-        }
+        let lmp_limit = self.p.lmp_limit(depth, improving, in_threat);
         // Fail-high reduction: a cut node whose static evaluation is far
         // above beta will most likely fail high anyway, so quiet moves are
         // searched a ply shallower.
@@ -1731,13 +1759,7 @@ impl<'a> Worker<'a> {
             if !PV && !in_threat && !tactical && best > -MATE_BOUND && move_count > 1 {
                 // Futility pruning of quiet moves near the leaves.
                 let p = &self.p;
-                if depth <= p.futility_depth
-                    && static_eval
-                        + p.futility_base
-                        + p.futility_margin * depth
-                        + m.score.min(p.futility_score_cap) / p.futility_score_div.max(1)
-                        <= alpha
-                {
+                if depth <= p.futility_depth && static_eval + p.futility_margin(depth, m.score) <= alpha {
                     continue;
                 }
             }
@@ -2287,6 +2309,52 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
             ..LateMove::default()
         };
         assert_eq!(p.lmr(&m), 271 - 30 - 2 * PLY);
+    }
+
+    #[test]
+    fn pruning_margins_follow_their_formulas() {
+        let p = Params::parse(
+            "rfp_margin=100,rfp_no_tt=30,rfp_offset=1,rfp_improving=50,razor_base=160,razor_margin=110,\
+futility_base=120,futility_margin=110,futility_score_cap=400,futility_score_div=4",
+        )
+        .unwrap();
+        // Reverse futility: per ply past the offset, less when improving,
+        // less per ply at a cut node without a table entry, never negative.
+        assert_eq!(p.rfp_margin(3, false, false), 200);
+        assert_eq!(p.rfp_margin(3, true, false), 150);
+        assert_eq!(p.rfp_margin(3, false, true), 140);
+        assert_eq!(p.rfp_margin(3, true, true), 90);
+        assert_eq!(p.rfp_margin(1, true, false), 0);
+        for depth in 1..30 {
+            assert!(p.rfp_margin(depth + 1, false, false) > p.rfp_margin(depth, false, false));
+        }
+        // Razoring and futility grow with depth; a move's ordering score
+        // counts up to the cap, divided.
+        assert_eq!(p.razor_margin(2), 380);
+        assert_eq!(p.futility_margin(2, 100), 120 + 220 + 25);
+        assert_eq!(p.futility_margin(2, 10_000), 120 + 220 + 100);
+        assert_eq!(p.futility_margin(2, -100), 120 + 220 - 25);
+        let no_div = Params::parse("futility_base=0,futility_margin=0,futility_score_div=0").unwrap();
+        assert_eq!(no_div.futility_margin(2, 7), 7);
+    }
+
+    #[test]
+    fn late_move_pruning_limit_follows_rapfi() {
+        let p = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=0").unwrap();
+        // (5 + depth^1.38) halved when not improving: 10^1.38 = 23.99.
+        assert_eq!(p.lmp_limit(10, true, false), 28);
+        assert_eq!(p.lmp_limit(10, false, false), 14);
+        assert_eq!(p.lmp_limit(1, false, false), 3);
+        assert_eq!(p.lmp_limit(0, true, false), 5);
+        for depth in 1..60 {
+            assert!(p.lmp_limit(depth + 1, true, false) > p.lmp_limit(depth, true, false));
+            assert!(p.lmp_limit(depth, false, false) <= p.lmp_limit(depth, true, false));
+        }
+        // Fewer at shallow depth, at least one, but not against a threat.
+        let shallow = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=2,lmp_shallow_less=10").unwrap();
+        assert_eq!(shallow.lmp_limit(2, false, false), 1);
+        assert_eq!(shallow.lmp_limit(2, false, true), p.lmp_limit(2, false, true));
+        assert_eq!(shallow.lmp_limit(3, false, false), p.lmp_limit(3, false, false));
     }
 
     #[test]
