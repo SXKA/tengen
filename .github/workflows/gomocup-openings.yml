@@ -30,20 +30,62 @@ jobs:
               rm -f "archives/$year.zip"
             fi
           done
-      - name: Show where the openings are
+      - name: Unpack
         run: |
           for z in archives/*.zip; do
-            echo "== $z"
-            unzip -l "$z" | grep -i -E "open|\.txt$" | head -20
+            unzip -q -o "$z" -d "x/$(basename "$z" .zip)" || true
           done
-      - name: Show the opening files
+          find x -iname "*opening*.txt" | sort
+      # Gomocup writes each opening on one line as x,y pairs counted from
+      # the board's centre, Black first; the books here use cells counted
+      # from the corner, one move per word.
+      - name: Make the books
+        shell: python3 {0}
         run: |
-          mkdir -p x
-          for z in archives/*.zip; do
-            year=$(basename "$z" .zip)
-            unzip -q -o "$z" -d "x/$year" || true
+          import glob, os, re
+          books = {  # book: (size, files)
+              "freestyle-15": (15, ["x/202[4-9]/**/*freestyle15*.txt"]),
+              # Until 2015 openings.txt held the freestyle (20x20) league's.
+              "freestyle-20": (20, ["x/20*/**/openings.txt", "x/2009/**/openings2009.txt",
+                                    "x/20*/**/openings_freestyle.txt", "x/202[4-9]/**/*freestyle20*.txt"]),
+              "standard-15": (15, ["x/20*/**/*standard*.txt"]),
+              "renju-15": (15, ["x/20*/**/*renju*.txt"]),
+              "caro-15": (15, ["x/20*/**/*caro*.txt"]),
+          }
+          os.makedirs("books", exist_ok=True)
+          for book, (size, patterns) in books.items():
+              files = sorted({f for p in patterns for f in glob.glob(p, recursive=True)})
+              seen, lines, skipped = set(), [], 0
+              for f in files:
+                  year = f.split("/")[1]
+                  for raw in open(f, encoding="utf-8", errors="replace"):
+                      nums = [int(n) for n in re.findall(r"-?\d+", raw)]
+                      if not nums:
+                          continue
+                      cells = [(x + size // 2, y + size // 2) for x, y in zip(nums[::2], nums[1::2])]
+                      if len(nums) % 2 or any(not (0 <= x < size and 0 <= y < size) for x, y in cells) \
+                              or len(set(cells)) != len(cells):
+                          skipped += 1
+                          continue
+                      key = tuple(cells)
+                      if key in seen:
+                          continue
+                      seen.add(key)
+                      lines.append(" ".join(f"{x},{y}" for x, y in cells) + f" ; gomocup {year}")
+              with open(f"books/{book}.txt", "w") as out:
+                  out.write(f"# Gomocup openings for {book}, chosen by Gomoku and renju experts\n")
+                  out.write("# for each year's tournament (year after the ;), from the results\n")
+                  out.write("# archives on gomocup.org; made by the Gomocup openings workflow.\n")
+                  out.write("\n".join(lines) + "\n")
+              print(f"{book}: {len(lines)} openings from {len(files)} files, {skipped} skipped")
+      - name: Show the books
+        run: |
+          for f in books/*.txt; do
+            echo "=== BOOK $f"
+            cat "$f"
+            echo "=== END"
           done
-          find x -iname "*open*" -type f | sort | while read -r f; do
-            echo "== $f ($(wc -l < "$f") lines)"
-            head -3 "$f"
-          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gomocup-books
+          path: books/
