@@ -31,6 +31,9 @@ on:
       memory_mb:
         description: Memory per engine in MiB (Gomocup 2026 allows 1024)
         default: "160"
+      concurrency:
+        description: Games at once per runner (empty for one per logical CPU; half that keeps engines off shared cores)
+        default: ""
       size:
         description: Board size
         type: choice
@@ -184,7 +187,7 @@ jobs:
             --memory-mb ${{ inputs.memory_mb }} \
             --size ${{ inputs.size }} \
             --rule ${{ inputs.rule }} \
-            --concurrency "$(nproc)" \
+            --concurrency "${{ inputs.concurrency || '$(nproc)' }}" \
             --record games.txt \
             --seed "${{ github.run_id }}${{ matrix.shard }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
