@@ -2314,26 +2314,30 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
     #[test]
     fn pruning_margins_follow_their_formulas() {
         let p = Params::parse(
-            "rfp_margin=100,rfp_no_tt=30,rfp_offset=1,rfp_improving=50,razor_base=160,razor_margin=110,\
-futility_base=120,futility_margin=110,futility_score_cap=400,futility_score_div=4",
+            "rfp_margin=100,rfp_no_tt=30,rfp_offset=2,rfp_improving=50,razor_base=160,razor_margin=110,\
+futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4",
         )
         .unwrap();
         // Reverse futility: per ply past the offset, less when improving,
         // less per ply at a cut node without a table entry, never negative.
-        assert_eq!(p.rfp_margin(3, false, false), 200);
-        assert_eq!(p.rfp_margin(3, true, false), 150);
-        assert_eq!(p.rfp_margin(3, false, true), 140);
-        assert_eq!(p.rfp_margin(3, true, true), 90);
-        assert_eq!(p.rfp_margin(1, true, false), 0);
-        for depth in 1..30 {
+        assert_eq!(p.rfp_margin(3, false, false), 100);
+        assert_eq!(p.rfp_margin(4, false, false), 200);
+        assert_eq!(p.rfp_margin(4, true, false), 150);
+        assert_eq!(p.rfp_margin(4, false, true), 140);
+        assert_eq!(p.rfp_margin(4, true, true), 90);
+        assert_eq!(p.rfp_margin(2, true, false), 0);
+        for depth in 2..30 {
             assert!(p.rfp_margin(depth + 1, false, false) > p.rfp_margin(depth, false, false));
         }
-        // Razoring and futility grow with depth; a move's ordering score
-        // counts up to the cap, divided.
+        // Razoring and futility grow with depth, each by its own weight; a
+        // move's ordering score counts up to the cap, divided, truncated
+        // toward zero.
         assert_eq!(p.razor_margin(2), 380);
-        assert_eq!(p.futility_margin(2, 100), 120 + 220 + 25);
-        assert_eq!(p.futility_margin(2, 10_000), 120 + 220 + 100);
-        assert_eq!(p.futility_margin(2, -100), 120 + 220 - 25);
+        assert_eq!(p.razor_margin(3), 490);
+        assert_eq!(p.futility_margin(2, 100), 120 + 180 + 25);
+        assert_eq!(p.futility_margin(3, 100), 120 + 270 + 25);
+        assert_eq!(p.futility_margin(2, 10_000), 120 + 180 + 100);
+        assert_eq!(p.futility_margin(2, -101), 120 + 180 - 25);
         let no_div = Params::parse("futility_base=0,futility_margin=0,futility_score_div=0").unwrap();
         assert_eq!(no_div.futility_margin(2, 7), 7);
     }
@@ -2341,20 +2345,28 @@ futility_base=120,futility_margin=110,futility_score_cap=400,futility_score_div=
     #[test]
     fn late_move_pruning_limit_follows_rapfi() {
         let p = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=0").unwrap();
-        // (5 + depth^1.38) halved when not improving: 10^1.38 = 23.99.
+        // (5 + depth^1.38) halved, rounding down, when not improving:
+        // 10^1.38 = 23.99, 2^1.38 = 2.60.
         assert_eq!(p.lmp_limit(10, true, false), 28);
         assert_eq!(p.lmp_limit(10, false, false), 14);
+        assert_eq!(p.lmp_limit(2, true, false), 7);
+        assert_eq!(p.lmp_limit(2, false, false), 3);
         assert_eq!(p.lmp_limit(1, false, false), 3);
         assert_eq!(p.lmp_limit(0, true, false), 5);
         for depth in 1..60 {
             assert!(p.lmp_limit(depth + 1, true, false) > p.lmp_limit(depth, true, false));
             assert!(p.lmp_limit(depth, false, false) <= p.lmp_limit(depth, true, false));
         }
+        // Negative depth counts as zero.
+        let square = Params::parse("lmp_base=5,lmp_power=200").unwrap();
+        assert_eq!(square.lmp_limit(-2, true, false), 5);
         // Fewer at shallow depth, at least one, but not against a threat.
-        let shallow = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=2,lmp_shallow_less=10").unwrap();
-        assert_eq!(shallow.lmp_limit(2, false, false), 1);
-        assert_eq!(shallow.lmp_limit(2, false, true), p.lmp_limit(2, false, true));
+        let shallow = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=2,lmp_shallow_less=1").unwrap();
+        assert_eq!(shallow.lmp_limit(2, false, false), 2);
+        assert_eq!(shallow.lmp_limit(2, false, true), 3);
         assert_eq!(shallow.lmp_limit(3, false, false), p.lmp_limit(3, false, false));
+        let floor = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=2,lmp_shallow_less=10").unwrap();
+        assert_eq!(floor.lmp_limit(2, false, false), 1);
     }
 
     #[test]
