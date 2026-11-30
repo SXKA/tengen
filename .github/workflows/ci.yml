@@ -35,6 +35,24 @@ jobs:
             cargo run --quiet --release -p tengen-piskvork -- bench 7
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bench signature
+        run: cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1 | tee bench-linux.txt
+      # A change meant to keep play identical must keep this number.
+      - name: Bench against the base branch
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --quiet --depth 1 origin "${{ github.event.pull_request.base.sha }}"
+          git worktree add --quiet ../base FETCH_HEAD
+          base=$(cd ../base && cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1)
+          head=$(cat bench-linux.txt)
+          if [ "$base" = "$head" ]; then verdict="unchanged"; else verdict="changed"; fi
+          echo "### Bench (depth 9): $verdict" >> "$GITHUB_STEP_SUMMARY"
+          echo "base \`$base\`, this branch \`$head\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Bench $verdict::base $base, this branch $head"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-linux
+          path: bench-linux.txt
 
   rules:
     name: Rules (against the Gomocup judge)
@@ -78,6 +96,28 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p tengen-engine -p tengen-piskvork
+      - name: Bench signature
+        shell: bash
+        run: cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1 | tr -d '\r' | tee "bench-${{ matrix.os }}.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-${{ matrix.os }}
+          path: bench-${{ matrix.os }}.txt
+
+  bench-agrees:
+    name: Same bench on every platform
+    needs: [engine, portable]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bench-*
+          merge-multiple: true
+      # The search must not depend on the platform (floating point in the
+      # reduction tables, integer widths, hash iteration order).
+      - run: |
+          for f in bench-*.txt; do echo "$f: $(cat "$f")"; done | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$(cat bench-*.txt | sort -u | wc -l)" -eq 1
 
   web:
     name: Web
