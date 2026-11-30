@@ -129,6 +129,16 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - run: cargo build --release -p tengen-piskvork -p tengen-arena
+      # Results depend on the machine: record it with them. With as many
+      # games as logical CPUs, two engines may share a physical core.
+      - name: Machine
+        run: |
+          {
+            echo '### Machine'
+            echo '```'
+            lscpu | grep -E '^(Model name|CPU\(s\)|Thread\(s\) per core|Core\(s\) per socket|L2 cache|L3 cache)'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@v8
         with:
           name: rapfi
