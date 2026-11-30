@@ -8,10 +8,17 @@ use tengen_engine::{Board, Color, Rule};
 
 #[test]
 fn every_book_opening_is_a_legal_start() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/openings");
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/openings"));
+    let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    // Gomocup's own openings, one book per rule, in a folder of their own.
+    paths.extend(
+        std::fs::read_dir(dir.join("gomocup"))
+            .unwrap()
+            .map(|e| e.unwrap().path()),
+    );
+    paths.retain(|p| p.extension().is_some_and(|e| e == "txt"));
     let mut checked = 0;
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
+    for path in paths {
         let name = path.file_stem().unwrap().to_str().unwrap().to_string();
         // Books are named rule-size.txt.
         let (rule, size) = name.rsplit_once('-').expect("rule-size.txt");

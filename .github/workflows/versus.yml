@@ -34,6 +34,11 @@ on:
       concurrency:
         description: Games at once per runner (empty for one per logical CPU; half that keeps engines off shared cores)
         default: ""
+      book:
+        description: Openings - balanced (Rapfi NNUE within 80 of even) or gomocup (the experts' tournament openings)
+        type: choice
+        options: [balanced, gomocup]
+        default: balanced
       size:
         description: Board size
         type: choice
@@ -171,8 +176,9 @@ jobs:
             echo "### $title (part ${{ matrix.shard }} of 4)"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          # The balanced-openings book for the rule and size, when there is one.
+          # The chosen book for the rule and size, when there is one.
           book="crates/arena/openings/${{ inputs.rule }}-${{ inputs.size }}.txt"
+          [ "${{ inputs.book }}" = gomocup ] && book="crates/arena/openings/gomocup/${{ inputs.rule }}-${{ inputs.size }}.txt"
           openings=""
           [ -f "$book" ] && openings="--openings $book"
           odds=""

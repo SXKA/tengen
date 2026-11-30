@@ -44,6 +44,11 @@ on:
         type: choice
         options: [freestyle, standard, renju, caro, freestyle-caro]
         default: freestyle
+      book:
+        description: Openings - balanced (Rapfi NNUE within 80 of even) or gomocup (the experts' tournament openings)
+        type: choice
+        options: [balanced, gomocup]
+        default: balanced
 
 permissions:
   contents: read
@@ -77,6 +82,7 @@ jobs:
           cp new/target/release/tengen-arena dist/arena
           cp base/target/release/pbrain-tengen dist/base
           book="new/crates/arena/openings/${{ inputs.rule }}-15.txt"
+          [ "${{ inputs.book }}" = gomocup ] && book="new/crates/arena/openings/gomocup/${{ inputs.rule }}-15.txt"
           [ -f "$book" ] && cp "$book" dist/openings.txt
           true
       - uses: actions/upload-artifact@v7

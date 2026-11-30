@@ -3,7 +3,9 @@ name: Gomocup openings
 # The balanced openings Gomoku experts choose for each Gomocup, every
 # year and rule, gathered from the published results archives (which
 # also hold the openings) and turned into this repository's opening
-# books. Runs on changes to this file so its output can be checked.
+# books (printed in the log and uploaded; they live in
+# crates/arena/openings/gomocup/). Runs on changes to this file so its
+# output can be checked.
 
 on:
   workflow_dispatch:
