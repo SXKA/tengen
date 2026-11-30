@@ -169,9 +169,14 @@ fn fallback(board: &mut Board, moves: &mut Vec<ScoredMove>) {
 /// Whether a stone on `pos` leaves `them` no point of `threat` or better
 /// among `points` (every such point on the board), worked out without
 /// playing it; `None` when the board cannot (see
-/// [`Board::p4_if_opponent_at`]).
+/// [`Board::p4_if_opponent_at`]), or when `them` is Black under renju: a
+/// White stone can take away the reason a cell of Black's is forbidden,
+/// so that a new threat appears where none was counted.
 #[inline]
 fn stops_all(board: &Board, points: &[Pos], them: Color, pos: Pos, threat: Pattern4) -> Option<bool> {
+    if board.rule() == Rule::Renju && them == Color::Black {
+        return None;
+    }
     for &f in points {
         if f != pos && board.p4_if_opponent_at(f, them, pos)? >= threat {
             return Some(false);
