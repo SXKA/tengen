@@ -1529,11 +1529,13 @@ impl<'a> Worker<'a> {
         };
         let mut fdepth = fdepth - (depth - iir_depth) * PLY;
         let mut depth = iir_depth;
-        if PV && depth > 1 && self.p.tt_pv_reduce != 0 {
-            if let Some(e) = tte.filter(|_| tt_move.is_some()) {
-                fdepth -= self.p.tt_pv_reduction(fdepth, e.depth);
-                depth = (fdepth / PLY).max(1);
-            }
+        if PV
+            && depth > 1
+            && self.p.tt_pv_reduce != 0
+            && let Some(e) = tte.filter(|_| tt_move.is_some())
+        {
+            fdepth -= self.p.tt_pv_reduction(fdepth, e.depth);
+            depth = (fdepth / PLY).max(1);
         }
 
         let mut list = std::mem::take(&mut self.lists[ply]);
