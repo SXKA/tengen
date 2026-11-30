@@ -694,6 +694,10 @@ params! {
     /// Fail-high reduction: static evaluation above beta by this much per
     /// ply.
     fail_high_margin = 19,
+    /// Rapfi: at a node likely to fail high, a four following our four two
+    /// plies back is extended by this many hundredths instead of being
+    /// reduced (0: off; Rapfi 100).
+    fail_high_four_ext = 0,
     /// First aspiration window half-width.
     aspiration = 18,
     /// Aspiration windows from this depth on.
@@ -1741,7 +1745,13 @@ impl<'a> Worker<'a> {
                 // At most a ply, as a singular extension.
                 extension = extension.min(PLY);
             }
-            let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY;
+            let fail_high_four = likely_fail_high
+                && ply >= 2
+                && ply < self.extension_limit()
+                && self.board.p4(pos, us) >= Pattern4::EBlock4
+                && self.move_p4[ply - 2] >= Pattern4::EBlock4;
+            let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY
+                + fail_high_four as i32 * self.p.fail_high_four_ext;
 
             self.move_p4[ply] = self.board.p4(pos, us);
             self.shared.tt.prefetch(self.board.hash_after(pos));
