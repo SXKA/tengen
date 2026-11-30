@@ -37,6 +37,23 @@ impl Settings {
     }
 }
 
+/// How one brain searched in a game: for each move, the milliseconds it
+/// took and the last depth it reported (Tengen's `depth N-…`, Rapfi's
+/// `Depth N-…`), if any.
+#[derive(Clone, Debug, Default)]
+pub struct Searches {
+    pub moves: Vec<(f64, Option<u32>)>,
+}
+
+/// The depth in the last `MESSAGE` that reports one.
+pub fn reported_depth(messages: &[String]) -> Option<u32> {
+    messages.iter().rev().find_map(|line| {
+        let at = line.find("depth ").or_else(|| line.find("Depth "))? + "depth ".len();
+        let digits: String = line[at..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    })
+}
+
 /// Play one game. `black` moves first after the opening stones. Returns
 /// the result, the moves (opening included) and the error that ended the
 /// game, if one did (a crash, a timeout, an illegal move).
@@ -46,6 +63,18 @@ pub fn play_game(
     white_path: &str,
     opening: &[Pos],
 ) -> (Outcome, Vec<Pos>, Option<String>) {
+    let (outcome, moves, error, _) = play_game_with_searches(options, black_path, white_path, opening);
+    (outcome, moves, error)
+}
+
+/// [`play_game`], also returning how Black's and White's brains searched.
+pub fn play_game_with_searches(
+    options: &Settings,
+    black_path: &str,
+    white_path: &str,
+    opening: &[Pos],
+) -> (Outcome, Vec<Pos>, Option<String>, [Searches; 2]) {
+    let mut searches: [Searches; 2] = Default::default();
     let mut board = Board::with_rule(options.size, options.rule);
     for &pos in opening {
         board.play(pos);
@@ -69,7 +98,14 @@ pub fn play_game(
     };
     let mut brains = match (spawn(black_path), spawn(white_path)) {
         (Ok(b), Ok(w)) => [b, w],
-        (Err(e), _) | (_, Err(e)) => return (Outcome::Draw, board.moves().collect(), Some(format!("spawn: {e}"))),
+        (Err(e), _) | (_, Err(e)) => {
+            return (
+                Outcome::Draw,
+                board.moves().collect(),
+                Some(format!("spawn: {e}")),
+                searches,
+            );
+        }
     };
     let mut seen = [false; 2];
     let mut time_left = [options.match_ms as f64; 2];
@@ -97,31 +133,34 @@ pub fn play_game(
         };
         let spent = started.elapsed().as_secs_f64() * 1000.0;
         time_left[side] -= spent;
+        searches[side]
+            .moves
+            .push((spent, reported_depth(&brain.take_messages())));
         // Generous tolerance: CI machines are noisy.
         let turn_ms = options.turn_ms_for(if side == 0 { black_path } else { white_path });
         let turn_limit = turn_ms as f64 * 2.0 + 500.0;
         let pos = match reply {
             Ok(_) if spent > turn_limit => {
                 let error = format!("{color:?} took {spent:.0} ms");
-                return (loses(color), board.moves().collect(), Some(error));
+                return (loses(color), board.moves().collect(), Some(error), searches);
             }
             Ok(_) if options.match_ms > 0 && time_left[side] < -500.0 => {
                 let error = format!("{color:?} lost on time");
-                return (loses(color), board.moves().collect(), Some(error));
+                return (loses(color), board.moves().collect(), Some(error), searches);
             }
             Ok(pos) if board.is_empty(pos) => pos,
             Ok(pos) => {
                 let error = format!("{color:?} played occupied {},{}", pos.x(), pos.y());
-                return (loses(color), board.moves().collect(), Some(error));
+                return (loses(color), board.moves().collect(), Some(error), searches);
             }
             Err(e) => {
                 let error = format!("{color:?}: {e}");
-                return (loses(color), board.moves().collect(), Some(error));
+                return (loses(color), board.moves().collect(), Some(error), searches);
             }
         };
         if color == Color::Black && board.is_forbidden(pos) {
             let error = format!("Black played the forbidden {},{}", pos.x(), pos.y());
-            return (loses(color), board.moves().collect(), Some(error));
+            return (loses(color), board.moves().collect(), Some(error), searches);
         }
         let five = board.p4(pos, color) == Pattern4::AFive;
         board.play(pos);
@@ -135,5 +174,5 @@ pub fn play_game(
     for brain in brains.iter_mut() {
         brain.quit();
     }
-    (outcome, board.moves().collect(), None)
+    (outcome, board.moves().collect(), None, searches)
 }

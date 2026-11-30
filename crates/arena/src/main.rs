@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tengen_arena::game::{Settings, play_game};
+use tengen_arena::game::{Searches, Settings, play_game_with_searches};
 use tengen_arena::openings::{Rng, book_order, load_book, opening};
 use tengen_arena::record::{Outcome, write_game};
 use tengen_arena::sprt::{Pentanomial, Sprt};
@@ -121,6 +121,29 @@ struct Tally {
     losses: u64,
     errors: Vec<String>,
     done: bool,
+    /// How the new and the base brain searched, move by move.
+    searches: [Searches; 2],
+}
+
+/// One line on how a brain searched: its mean time a move, and the median
+/// depth it reported on moves that used most of the turn (instant forced
+/// replies and early stops on a proven result left out).
+fn search_summary(name: &str, searches: &Searches, turn_ms: u64) -> String {
+    let n = searches.moves.len().max(1) as f64;
+    let mean_ms = searches.moves.iter().map(|m| m.0).sum::<f64>() / n;
+    let mut depths: Vec<u32> = searches
+        .moves
+        .iter()
+        .filter(|m| m.0 >= 0.8 * turn_ms as f64)
+        .filter_map(|m| m.1)
+        .collect();
+    depths.sort_unstable();
+    let median = depths.get(depths.len() / 2).map_or("-".to_string(), u32::to_string);
+    format!(
+        "{name}: {} moves, {mean_ms:.0} ms a move; median depth {median} over {} full-turn moves",
+        searches.moves.len(),
+        depths.len()
+    )
 }
 
 fn main() {
@@ -144,6 +167,7 @@ fn main() {
         losses: 0,
         errors: Vec::new(),
         done: false,
+        searches: Default::default(),
     }));
     let record = options.record.as_ref().map(|path| {
         Mutex::new(
@@ -193,8 +217,9 @@ fn main() {
                     };
                     // The new engine plays Black in game 1 and White in game 2.
                     let (b1, w1) = (&options.new, &options.base);
-                    let g1 = play_game(&settings, b1, w1, opening);
-                    let g2 = play_game(&settings, w1, b1, opening);
+                    let (o1, m1, e1, [new1, base1]) = play_game_with_searches(&settings, b1, w1, opening);
+                    let (o2, m2, e2, [base2, new2]) = play_game_with_searches(&settings, w1, b1, opening);
+                    let (g1, g2) = ((o1, m1, e1), (o2, m2, e2));
                     // Score for the new engine.
                     let score = |outcome: Outcome, new_is_black: bool| match (outcome, new_is_black) {
                         (Outcome::Draw, _) => 1,
@@ -223,6 +248,9 @@ fn main() {
                         }
                     }
                     t.pairs.add(s1 + s2);
+                    for (i, searches) in [(0, new1), (1, base1), (0, new2), (1, base2)] {
+                        t.searches[i].moves.extend(searches.moves);
+                    }
                     let games = t.wins + t.draws + t.losses;
                     let (elo, error) = t.pairs.elo();
                     let llr = sprt.as_ref().map(|s| s.llr(&t.pairs));
@@ -290,6 +318,11 @@ fn main() {
         options.size,
         options.max_depth.map_or(String::new(), |d| format!(", depth {d}"))
     );
+    println!(
+        "\n{}",
+        search_summary("new", &t.searches[0], options.new_turn_ms.unwrap_or(options.turn_ms))
+    );
+    println!("\n{}", search_summary("base", &t.searches[1], options.turn_ms));
     if !t.errors.is_empty() {
         println!("\n{} game(s) ended by errors, first: {}", t.errors.len(), t.errors[0]);
     }
