@@ -305,7 +305,7 @@ fn generate_four_three_defences(
     let mut counters = Vec::new();
     if let [point] = points[..] {
         for dir in 0..4 {
-            if board.pattern(point, them, dir) != Pattern::B4 {
+            if !board.pattern(point, them, dir).is_block4() {
                 continue;
             }
             board.pass();

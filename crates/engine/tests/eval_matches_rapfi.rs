@@ -1,7 +1,7 @@
 //! The classical evaluation is a port of Rapfi's. On positions from real
-//! games it must agree with Rapfi's own static evaluation up to scale: a
-//! drop in correlation or a sign disagreement means a weight, a pattern or
-//! a threat term was ported or changed wrongly.
+//! games it must equal Rapfi's own static evaluation converted to our
+//! scale, up to rounding: any difference means a weight, a pattern or a
+//! threat term was ported or changed wrongly.
 //!
 //! If the evaluation is deliberately changed away from Rapfi's (tuned
 //! weights, new terms), update the bounds here and say why. The positions
@@ -10,7 +10,7 @@
 use tengen_engine::{Board, Color, Pos, Rule};
 
 /// Rapfi's evaluation scale (`ScalingFactor` 116.37) against ours (200).
-const EXPECTED_SLOPE: f64 = 200.0 / 116.37;
+const EXPECTED_SLOPE: f64 = 200.0 / 116.371_498;
 
 fn positions() -> Vec<(f64, Board)> {
     include_str!("data/rapfi_classical_eval.txt")
@@ -74,4 +74,14 @@ fn evaluation_matches_rapfi_up_to_scale() {
         .filter(|(r, t)| r.abs() > 30.0 && r.signum() != t.signum())
         .collect();
     assert!(flipped.is_empty(), "sign disagreements (Rapfi, ours): {flipped:?}");
+}
+
+#[test]
+fn evaluation_equals_rapfi_converted() {
+    let off: Vec<_> = positions()
+        .iter()
+        .map(|(r, b)| (*r, black_view(b)))
+        .filter(|&(r, t)| (t - r * EXPECTED_SLOPE).abs() > 0.5 + 1e-3)
+        .collect();
+    assert!(off.is_empty(), "{} positions differ (Rapfi, ours): {off:?}", off.len());
 }
