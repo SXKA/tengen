@@ -1134,8 +1134,8 @@ impl Board {
         let cell = self.cells[slot(pos)];
         if cell.stone == 0 {
             for c in 0..2 {
-                self.value[c] -= values.value(cell.pcode[c]);
-                self.value_late[c] -= values.value_late(cell.pcode[c]);
+                self.value[c] -= values.value(c, cell.pcode[c]);
+                self.value_late[c] -= values.value_late(c, cell.pcode[c]);
                 self.p4_count[c][cell.p4[c] as usize] -= 1;
             }
         }
@@ -1147,8 +1147,8 @@ impl Board {
         let cell = self.cells[slot(pos)];
         if cell.stone == 0 {
             for c in 0..2 {
-                self.value[c] += values.value(cell.pcode[c]);
-                self.value_late[c] += values.value_late(cell.pcode[c]);
+                self.value[c] += values.value(c, cell.pcode[c]);
+                self.value_late[c] += values.value_late(c, cell.pcode[c]);
                 self.p4_count[c][cell.p4[c] as usize] += 1;
             }
         }
@@ -1354,8 +1354,8 @@ impl Board {
             let p4 = tables.pattern4(code);
             cell.pcode[c] = code;
             cell.p4[c] = p4;
-            self.value[c] += values.value(code) - values.value(old_code);
-            self.value_late[c] += values.value_late(code) - values.value_late(old_code);
+            self.value[c] += values.value(c, code) - values.value(c, old_code);
+            self.value_late[c] += values.value_late(c, code) - values.value_late(c, old_code);
             self.p4_count[c][old_p4 as usize] -= 1;
             self.p4_count[c][p4 as usize] += 1;
         }
@@ -1400,8 +1400,8 @@ impl Board {
             let cell = &mut self.cells[slot(pos)];
             cell.pcode[c] = code;
             cell.p4[c] = p4;
-            self.value[c] += values.value(code) - values.value(old_code);
-            self.value_late[c] += values.value_late(code) - values.value_late(old_code);
+            self.value[c] += values.value(c, code) - values.value(c, old_code);
+            self.value_late[c] += values.value_late(c, code) - values.value_late(c, old_code);
             self.p4_count[c][old_p4 as usize] -= 1;
             self.p4_count[c][p4 as usize] += 1;
         }
