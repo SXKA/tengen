@@ -71,16 +71,11 @@ fn near_last(pos: Pos, last: Pos, square: i32, line: i32) -> bool {
 
 /// After `pos` was played: whether it is farther than `reach` from the
 /// opponent's last stone and from the mover's previous one (Rapfi's useless
-/// defence). Unless `fixed`, the measures `useless_fix=0` has always taken:
-/// from the move itself (never far) and from the opponent's last stone.
-fn useless_far(board: &Board, pos: Pos, reach: i32, fixed: bool) -> (bool, bool) {
+/// defence).
+fn useless_far(board: &Board, pos: Pos, reach: i32) -> (bool, bool) {
     let mover = board.side_to_move().opponent();
     let far = |m: Option<Pos>| m.is_none_or(|m| chebyshev(pos, m) > reach);
-    if fixed {
-        (far(board.stone_of(mover.opponent(), 0)), far(board.stone_of(mover, 1)))
-    } else {
-        (far(board.stone_of(mover, 0)), far(board.stone_of(mover.opponent(), 0)))
-    }
+    (far(board.stone_of(mover.opponent(), 0)), far(board.stone_of(mover, 1)))
 }
 
 /// Chebyshev distance between two cells.
@@ -873,14 +868,9 @@ params! {
     /// move.
     useless_distance = 4,
     /// Useless defences: plies more when far from the opponent's last move.
-    useless_far_opponent = 2,
+    useless_far_opponent = 1,
     /// Useless defences: plies more when far from our own last move.
-    useless_far_own = 1,
-    /// 1 to measure the useless-defence distances from the right moves: the
-    /// reduction is computed after the move is played, so 0 measures the
-    /// opponent's from the move itself (never far) and our own from the
-    /// opponent's last move.
-    useless_fix = 0,
+    useless_far_own = 0,
     /// History bonus: this times depth squared.
     history_bonus = 45,
     /// History bonus: at most this.
@@ -1868,7 +1858,7 @@ impl<'a> Worker<'a> {
                             p4 >= Pattern4::HFlex3 || near && p4 >= Pattern4::JFlex2x2
                         };
                     let far = if useless {
-                        useless_far(&self.board, pos, self.p.useless_distance, self.p.useless_fix > 0)
+                        useless_far(&self.board, pos, self.p.useless_distance)
                     } else {
                         (false, false)
                     };
@@ -2570,14 +2560,14 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         // opponent's last stone is far, Black's previous one is near.
         let board = board_with(&[(7, 7), (0, 0), (8, 8)]);
         let pos = Pos::new(8, 8);
-        assert_eq!(useless_far(&board, pos, 4, true), (true, false));
-        // The measures before useless_fix: from the move itself, then from
-        // the opponent's last stone.
-        assert_eq!(useless_far(&board, pos, 4, false), (false, true));
+        assert_eq!(useless_far(&board, pos, 4), (true, false));
         // White plays (8, 8) next to Black's last stone (7, 7), far from
         // its own previous one (0, 0).
         let board = board_with(&[(0, 14), (0, 0), (7, 7), (8, 8)]);
-        assert_eq!(useless_far(&board, pos, 4, true), (false, true));
+        assert_eq!(useless_far(&board, pos, 4), (false, true));
+        // No stone to measure from counts as far.
+        let board = board_with(&[(7, 7)]);
+        assert_eq!(useless_far(&board, Pos::new(7, 7), 4), (true, true));
     }
 
     #[test]
