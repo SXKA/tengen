@@ -193,8 +193,8 @@ pub struct Factored {
 
 /// Hand-set starting point of the factored model.
 pub const DEFAULT_FACTORED: Factored = Factored {
-    //        Dead B1 F1 B2 F2 F2A F2B B3 F3 F3S B4  F4   F5
-    pattern: [0, 1, 2, 3, 8, 10, 12, 10, 30, 36, 24, 100, 250],
+    //        Dead OL B1 F1 B2 F2 F2A F2B B3 B3S F3 F3S B4 B4S  F4   F5
+    pattern: [0, 0, 1, 2, 3, 8, 10, 12, 10, 10, 30, 36, 24, 24, 100, 250],
     //         None X  L  K  J   I  H   G   F  E   D    C    B    A
     pattern4: [0, 0, 0, 0, 8, 10, 0, 20, 80, 0, 25, 150, 300, 600],
     threat: default_threats(),

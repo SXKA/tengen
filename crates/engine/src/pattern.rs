@@ -30,6 +30,9 @@ use crate::rule::Rule;
 pub enum Pattern {
     /// No five can ever be completed through this cell on this line.
     Dead = 0,
+    /// One move from an overline, where only exactly five wins (standard,
+    /// and renju for Black); otherwise as dead.
+    OL,
     /// One move from a blocked two.
     B1,
     /// One move from an open two.
@@ -44,12 +47,18 @@ pub enum Pattern {
     F2B,
     /// One move from a four (blocked three).
     B3,
+    /// One move from a four whose block leaves another four on the line
+    /// ([`Pattern::B4S`]).
+    B3S,
     /// One move makes an open four (open three).
     F3,
     /// Two or more different moves make an open four.
     F3S,
     /// One move makes five; the opponent can block it (four).
     B4,
+    /// A four whose block still leaves at least a blocked three on the line,
+    /// so the line can make a second four.
+    B4S,
     /// Two different moves make five; cannot be blocked (open four).
     F4,
     /// Five or more in a row.
@@ -58,11 +67,12 @@ pub enum Pattern {
 
 impl Pattern {
     /// Number of patterns.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 16;
 
     /// All patterns, weakest first.
     pub const ALL: [Pattern; Pattern::COUNT] = [
         Pattern::Dead,
+        Pattern::OL,
         Pattern::B1,
         Pattern::F1,
         Pattern::B2,
@@ -70,9 +80,11 @@ impl Pattern {
         Pattern::F2A,
         Pattern::F2B,
         Pattern::B3,
+        Pattern::B3S,
         Pattern::F3,
         Pattern::F3S,
         Pattern::B4,
+        Pattern::B4S,
         Pattern::F4,
         Pattern::F5,
     ];
@@ -85,6 +97,16 @@ impl Pattern {
     /// Open two of any strength.
     pub fn is_flex2(self) -> bool {
         matches!(self, Pattern::F2 | Pattern::F2A | Pattern::F2B)
+    }
+
+    /// A four that can be blocked, of either kind.
+    pub fn is_block4(self) -> bool {
+        matches!(self, Pattern::B4 | Pattern::B4S)
+    }
+
+    /// One move from a four that can be blocked, of either kind.
+    pub fn is_block3(self) -> bool {
+        matches!(self, Pattern::B3 | Pattern::B3S)
     }
 }
 
@@ -138,7 +160,7 @@ impl Pattern4 {
         let count = |f: fn(Pattern) -> bool| patterns.iter().filter(|&&p| f(p)).count();
         if count(|p| p == Pattern::F5) > 0 {
             Pattern4::AFive
-        } else if count(|p| p == Pattern::B4 || p == Pattern::F4) >= 2 || count(Pattern::is_flex3) >= 2 {
+        } else if count(|p| p.is_block4() || p == Pattern::F4) >= 2 || count(Pattern::is_flex3) >= 2 {
             Pattern4::Forbidden
         } else {
             Pattern4::from_patterns(patterns)
@@ -150,9 +172,9 @@ impl Pattern4 {
         let count = |f: fn(Pattern) -> bool| patterns.iter().filter(|&&p| f(p)).count();
         let fives = count(|p| p == Pattern::F5);
         let flex4 = count(|p| p == Pattern::F4);
-        let block4 = count(|p| p == Pattern::B4);
+        let block4 = count(Pattern::is_block4);
         let flex3 = count(Pattern::is_flex3);
-        let block3 = count(|p| p == Pattern::B3);
+        let block3 = count(Pattern::is_block3);
         let flex2 = count(Pattern::is_flex2);
 
         if fives > 0 {
@@ -197,8 +219,8 @@ impl Pattern4 {
 /// Order-independent code of the four line patterns at a cell.
 pub type PatternCode = u16;
 
-/// Number of pattern codes: multisets of 4 patterns out of 13.
-pub const PCODE_COUNT: usize = 1820;
+/// Number of pattern codes: multisets of 4 patterns out of 16.
+pub const PCODE_COUNT: usize = 3876;
 
 /// Cells on each side of the center that a window covers.
 pub const HALF_WINDOW: u32 = 4;
@@ -317,13 +339,15 @@ fn has_five_through_center(own: u32) -> bool {
     })
 }
 
-/// Classify a window whose center holds an own stone. `placed` gives the
-/// pattern of a window with one more own stone (the center still included).
-fn classify_placed(own: u32, blocked: u32, placed: impl Fn(u32) -> Pattern) -> Pattern {
+/// Classify a window whose center holds an own stone. `placed(own,
+/// blocked)` gives the pattern of a window with one more own stone or one
+/// more blocked cell (the center still own).
+fn classify_placed(own: u32, blocked: u32, placed: impl Fn(u32, u32) -> Pattern) -> Pattern {
     if has_five_through_center(own) {
         return Pattern::F5;
     }
-    let (mut wins, mut flex4, mut block4, mut flex3, mut block3, mut flex2, mut block2) = (0, 0, 0, 0, 0, 0, 0);
+    let (mut wins, mut win) = (0, 0);
+    let (mut flex4, mut block4s, mut block4, mut flex3, mut block3, mut flex2, mut block2) = (0, 0, 0, 0, 0, 0, 0);
     let mut cells = WINDOW_MASK & !own & !blocked;
     while cells != 0 {
         let bit = cells.isolate_lowest_one();
@@ -331,13 +355,15 @@ fn classify_placed(own: u32, blocked: u32, placed: impl Fn(u32) -> Pattern) -> P
         let next = own | bit;
         if has_five_through_center(next) {
             wins += 1;
+            win = bit;
             continue;
         }
-        match placed(next) {
+        match placed(next, blocked) {
             Pattern::F4 => flex4 += 1,
+            Pattern::B4S => block4s += 1,
             Pattern::B4 => block4 += 1,
             Pattern::F3 | Pattern::F3S => flex3 += 1,
-            Pattern::B3 => block3 += 1,
+            Pattern::B3 | Pattern::B3S => block3 += 1,
             Pattern::F2 | Pattern::F2A | Pattern::F2B => flex2 += 1,
             Pattern::B2 => block2 += 1,
             _ => {}
@@ -345,9 +371,13 @@ fn classify_placed(own: u32, blocked: u32, placed: impl Fn(u32) -> Pattern) -> P
     }
     match () {
         _ if wins >= 2 => Pattern::F4,
+        // A four whose block leaves the line a three or better can four
+        // again.
+        _ if wins == 1 && placed(own, blocked | win) >= Pattern::B3 => Pattern::B4S,
         _ if wins == 1 => Pattern::B4,
         _ if flex4 >= 2 => Pattern::F3S,
         _ if flex4 == 1 => Pattern::F3,
+        _ if block4s > 0 => Pattern::B3S,
         _ if block4 > 0 => Pattern::B3,
         _ if flex3 >= 4 => Pattern::F2B,
         _ if flex3 == 3 => Pattern::F2A,
@@ -380,11 +410,13 @@ fn build_line_table() -> Box<[Pattern; LINE_ENTRIES]> {
             sub = (sub - 1) & free;
         }
     }
-    states.sort_by_key(|&(own, _)| std::cmp::Reverse(own.count_ones()));
+    // Most own stones first, then most blocked cells, so every window can
+    // read those with one more own stone or one more blocked cell.
+    states.sort_by_key(|&(own, blocked)| std::cmp::Reverse((own.count_ones(), blocked.count_ones())));
 
     let mut placed = vec![Pattern::Dead; size];
     for &(own, blocked) in &states {
-        let pattern = classify_placed(own, blocked, |next| placed[table_index(next, blocked)]);
+        let pattern = classify_placed(own, blocked, |o, b| placed[table_index(o, b)]);
         placed[table_index(own, blocked)] = pattern;
     }
 
@@ -540,6 +572,27 @@ fn classify(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mut [u8]) -
     memo[key]
 }
 
+/// The window after an own stone on the empty cell `i`. As in Rapfi, the
+/// window is re-centered on the new stone, cells shifted out of reach
+/// counting as blocked, so what the new stone makes is seen from where it
+/// stands. Caro keeps the old center, as it always has.
+fn child(semantics: Semantics, line: &[Cell; LARGE_CELLS], i: usize) -> [Cell; LARGE_CELLS] {
+    let mut next = *line;
+    if matches!(semantics, Semantics::FreeCaro | Semantics::Caro) {
+        next[i] = Cell::Own;
+        return next;
+    }
+    for (j, cell) in next.iter_mut().enumerate() {
+        *cell = (j + i)
+            .checked_sub(LARGE_CENTER)
+            .and_then(|k| line.get(k))
+            .copied()
+            .unwrap_or(Cell::Stone);
+    }
+    next[LARGE_CENTER] = Cell::Own;
+    next
+}
+
 fn classify_uncached(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mut [u8]) -> u8 {
     const C: usize = LARGE_CENTER;
     const LAST: usize = LARGE_CELLS - 1;
@@ -560,11 +613,13 @@ fn classify_uncached(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mu
         let after = if hi < LAST { line[hi + 1] } else { Cell::Empty };
         let blocked = before == Cell::Stone && after == Cell::Stone;
         let five = Pattern::F5 as u8;
+        let overline = Pattern::OL as u8;
         return match semantics {
             Semantics::FiveOrMore => five,
             Semantics::Exact if len == 5 => five,
+            Semantics::Exact => overline,
             Semantics::RenjuBlack if len == 5 => five,
-            Semantics::RenjuBlack => dead | LINE_FORBIDDEN,
+            Semantics::RenjuBlack => overline | LINE_FORBIDDEN,
             Semantics::FreeCaro if len >= 6 || !blocked => five,
             Semantics::Caro if len == 5 && !blocked => five,
             _ => dead,
@@ -583,23 +638,22 @@ fn classify_uncached(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mu
         return dead;
     }
     let mut fives = Vec::with_capacity(2);
-    let (mut flex4, mut block4, mut flex3, mut block3, mut flex2, mut block2) = (0, 0, 0, 0, 0, 0);
+    let (mut flex4, mut block4s, mut block4, mut flex3, mut block3, mut flex2, mut block2) = (0, 0, 0, 0, 0, 0, 0);
     for i in start..=end {
         if line[i] != Cell::Empty {
             continue;
         }
-        let mut next = *line;
-        next[i] = Cell::Own;
-        let entry = classify(semantics, &next, memo);
+        let entry = classify(semantics, &child(semantics, line, i), memo);
         if entry & LINE_FORBIDDEN != 0 {
             continue;
         }
         match entry_pattern(entry) {
             Pattern::F5 => fives.push(i),
             Pattern::F4 => flex4 += 1,
+            Pattern::B4S => block4s += 1,
             Pattern::B4 => block4 += 1,
             Pattern::F3 | Pattern::F3S => flex3 += 1,
-            Pattern::B3 => block3 += 1,
+            Pattern::B3 | Pattern::B3S => block3 += 1,
             Pattern::F2 | Pattern::F2A | Pattern::F2B => flex2 += 1,
             Pattern::B2 => block2 += 1,
             _ => {}
@@ -612,13 +666,25 @@ fn classify_uncached(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mu
             // forbids Black.
             let straight = fives.len() == 2 && fives[1] - fives[0] == 5;
             if semantics == Semantics::RenjuBlack && !straight {
-                return dead | LINE_FORBIDDEN;
+                return Pattern::OL as u8 | LINE_FORBIDDEN;
             }
             Pattern::F4
         }
-        _ if fives.len() == 1 => Pattern::B4,
+        _ if fives.len() == 1 => {
+            // A four whose block leaves the line a three or better can four
+            // again.
+            let mut after_block = *line;
+            after_block[fives[0]] = Cell::Stone;
+            let after = classify(semantics, &after_block, memo);
+            if after & LINE_FORBIDDEN == 0 && entry_pattern(after) >= Pattern::B3 {
+                Pattern::B4S
+            } else {
+                Pattern::B4
+            }
+        }
         _ if flex4 >= 2 => Pattern::F3S,
         _ if flex4 == 1 => Pattern::F3,
+        _ if block4s > 0 => Pattern::B3S,
         _ if block4 > 0 => Pattern::B3,
         _ if flex3 >= 4 => Pattern::F2B,
         _ if flex3 == 3 => Pattern::F2A,
@@ -668,7 +734,8 @@ mod tests {
             ("..xx_x...", F4),
             ("xx.x_.xxx", F4), // two different completions in one line
             (".oxx_x...", B4),
-            ("..x._xx..", B4), // split four
+            ("..x._xx..", B4S), // split four; blocked, it leaves a three
+            ("oox._x...", B3S), // a three whose four can four again
             ("...x_x...", F3S),
             ("..x._x...", F3), // split three: only the middle makes an open four
             ("..ox_x...", B3),
@@ -685,8 +752,8 @@ mod tests {
 
     /// Reference: the same rule evaluated by memoized recursion instead of the
     /// table's bottom-up order.
-    fn recursive(own: u32, blocked: u32, memo: &mut HashMap<u32, Pattern>) -> Pattern {
-        if let Some(&p) = memo.get(&own) {
+    fn recursive(own: u32, blocked: u32, memo: &mut HashMap<(u32, u32), Pattern>) -> Pattern {
+        if let Some(&p) = memo.get(&(own, blocked)) {
             return p;
         }
         let mut children = HashMap::new();
@@ -695,12 +762,194 @@ mod tests {
             let bit = cells.isolate_lowest_one();
             cells &= cells - 1;
             if !has_five_through_center(own | bit) {
-                children.insert(own | bit, recursive(own | bit, blocked, memo));
+                children.insert((own | bit, blocked), recursive(own | bit, blocked, memo));
+            }
+            children.insert((own, blocked | bit), recursive(own, blocked | bit, memo));
+        }
+        let p = classify_placed(own, blocked, |o, b| children[&(o, b)]);
+        memo.insert((own, blocked), p);
+        p
+    }
+
+    /// Rapfi's definition of a line pattern, written independently of the
+    /// tables: `line` holds 0 (own), 1 (opponent or off the board) or 2
+    /// (empty), the center holding an own stone. Each empty cell is tried
+    /// with the line re-centered on it, cells shifted out of reach counting
+    /// as opponent stones; a four is "S" when blocking its five point still
+    /// leaves at least a blocked three.
+    fn rapfi_pattern(
+        line: &[u8],
+        check_overline: bool,
+        renju_black: bool,
+        memo: &mut HashMap<Vec<u8>, Pattern>,
+    ) -> Pattern {
+        if let Some(&p) = memo.get(line) {
+            return p;
+        }
+        let mid = line.len() / 2;
+        let (mut real, mut full, mut start, mut end) = (1, 1, mid, mid);
+        let mut connected = true;
+        for i in (0..mid).rev() {
+            match line[i] {
+                0 if connected => real += 1,
+                1 => break,
+                2 => connected = false,
+                _ => {}
+            }
+            full += 1;
+            start = i;
+        }
+        connected = true;
+        for (i, &c) in line.iter().enumerate().skip(mid + 1) {
+            match c {
+                0 if connected => real += 1,
+                1 => break,
+                2 => connected = false,
+                _ => {}
+            }
+            full += 1;
+            end = i;
+        }
+        let p = if check_overline && real >= 6 {
+            Pattern::OL
+        } else if real >= 5 {
+            Pattern::F5
+        } else if full < 5 {
+            Pattern::Dead
+        } else {
+            let mut count = [0; Pattern::COUNT];
+            let mut fives = Vec::new();
+            for i in start..=end {
+                if line[i] != 2 {
+                    continue;
+                }
+                let shifted: Vec<u8> = (0..line.len())
+                    .map(|j| {
+                        let k = j as isize + i as isize - mid as isize;
+                        if j == mid {
+                            0
+                        } else if (0..line.len() as isize).contains(&k) {
+                            line[k as usize]
+                        } else {
+                            1
+                        }
+                    })
+                    .collect();
+                let child = rapfi_pattern(&shifted, check_overline, renju_black, memo);
+                if child == Pattern::F5 {
+                    fives.push(i);
+                }
+                count[child as usize] += 1;
+            }
+            let n = |ps: &[Pattern]| ps.iter().map(|&p| count[p as usize]).sum::<i32>();
+            use Pattern::*;
+            if fives.len() >= 2 {
+                if renju_black && fives[1] - fives[0] < 5 { OL } else { F4 }
+            } else if fives.len() == 1 {
+                let mut blocked = line.to_vec();
+                blocked[fives[0]] = 1;
+                if rapfi_pattern(&blocked, check_overline, renju_black, memo) >= B3 {
+                    B4S
+                } else {
+                    B4
+                }
+            } else if n(&[F4]) >= 2 {
+                F3S
+            } else if n(&[F4]) == 1 {
+                F3
+            } else if n(&[B4S]) > 0 {
+                B3S
+            } else if n(&[B4]) > 0 {
+                B3
+            } else if n(&[F3, F3S]) >= 4 {
+                F2B
+            } else if n(&[F3, F3S]) == 3 {
+                F2A
+            } else if n(&[F3, F3S]) > 0 {
+                F2
+            } else if n(&[B3, B3S]) > 0 {
+                B2
+            } else if n(&[F2, F2A, F2B]) > 0 {
+                F1
+            } else if n(&[B2]) > 0 {
+                B1
+            } else {
+                Dead
+            }
+        };
+        memo.insert(line.to_vec(), p);
+        p
+    }
+
+    /// Every window of `cells` cells around an own center, as Rapfi lines
+    /// and as own/blocked bit masks without the center.
+    fn windows(cells: usize) -> impl Iterator<Item = (Vec<u8>, u32, u32)> {
+        let mid = cells / 2;
+        (0..3u32.pow(cells as u32 - 1)).map(move |code| {
+            let (mut line, mut own, mut blocked, mut c) = (vec![0; cells], 0, 0, code);
+            for i in (0..cells).filter(|&i| i != mid) {
+                match c % 3 {
+                    0 => line[i] = 2,
+                    1 => {
+                        line[i] = 0;
+                        own |= 1 << i;
+                    }
+                    _ => {
+                        line[i] = 1;
+                        blocked |= 1 << i;
+                    }
+                }
+                c /= 3;
+            }
+            (line, own, blocked)
+        })
+    }
+
+    #[test]
+    fn freestyle_table_matches_rapfi_definition() {
+        let tables = Tables::get();
+        let mut memo = HashMap::new();
+        for (line, own, blocked) in windows(WINDOW_BITS as usize) {
+            assert_eq!(
+                tables.line(own, blocked),
+                rapfi_pattern(&line, false, false, &mut memo),
+                "own={own:09b} blocked={blocked:09b}"
+            );
+        }
+    }
+
+    #[test]
+    fn large_tables_match_rapfi_definition() {
+        for (rule, black, overline, renju_black) in [
+            (Rule::Standard, true, true, false),
+            (Rule::Standard, false, true, false),
+            (Rule::Renju, true, true, true),
+            (Rule::Renju, false, false, false),
+        ] {
+            let table = LineTable::get(rule, black).unwrap();
+            let mut memo = HashMap::new();
+            let mut seen = [0; Pattern::COUNT];
+            for (line, own, blocked) in windows(LARGE_CELLS) {
+                let entry = table.entry(own, blocked);
+                let expected = rapfi_pattern(&line, overline, renju_black, &mut memo);
+                assert_eq!(entry_pattern(entry), expected, "{rule} black={black} {line:?}");
+                // Renju forbids Black exactly the lines Rapfi calls overlines.
+                assert_eq!(
+                    entry & LINE_FORBIDDEN != 0,
+                    renju_black && expected == Pattern::OL,
+                    "{line:?}"
+                );
+                seen[expected as usize] += 1;
+            }
+            // Every pattern occurs, overlines only where they count.
+            for p in Pattern::ALL {
+                assert_eq!(
+                    seen[p as usize] > 0,
+                    p != Pattern::OL || overline,
+                    "{rule} black={black} {p:?}"
+                );
             }
         }
-        let p = classify_placed(own, blocked, |next| children[&next]);
-        memo.insert(own, p);
-        p
     }
 
     #[test]
@@ -708,7 +957,7 @@ mod tests {
         let tables = Tables::get();
         let center = 1 << CENTER;
         // Every 3-state window around an empty center: 3^8 combinations.
-        let mut memos: HashMap<u32, HashMap<u32, Pattern>> = HashMap::new();
+        let mut memo = HashMap::new();
         for code in 0..3u32.pow(8) {
             let (mut own, mut blocked, mut c) = (0, 0, code);
             for i in (0..WINDOW_BITS).filter(|&i| i != CENTER) {
@@ -719,10 +968,9 @@ mod tests {
                 }
                 c /= 3;
             }
-            let memo = memos.entry(blocked).or_default();
             assert_eq!(
                 tables.line(own, blocked),
-                recursive(own | center, blocked, memo),
+                recursive(own | center, blocked, &mut memo),
                 "own={own:09b} blocked={blocked:09b}"
             );
         }
@@ -753,9 +1001,9 @@ mod tests {
     #[test]
     fn exact_five_rules_reject_overlines() {
         use Pattern::*;
-        for rule in [Rule::Standard, Rule::Caro] {
+        for (rule, six) in [(Rule::Standard, OL), (Rule::Caro, Dead)] {
             assert_eq!(large(rule, true, "...xx_xx..."), (F5, false), "{rule}");
-            assert_eq!(large(rule, true, "..xxx_xx..."), (Dead, false), "{rule}");
+            assert_eq!(large(rule, true, "..xxx_xx..."), (six, false), "{rule}");
             // The left five point would make six: only one way to five.
             assert_eq!(large(rule, false, ".x.xx_x...."), (B4, false), "{rule}");
             assert_eq!(large(rule, false, "....x_xx..."), (F4, false), "{rule}");
@@ -765,7 +1013,7 @@ mod tests {
         assert_eq!(large(Rule::FreestyleCaro, true, "..xxx_xx..."), (F5, false));
         // Renju: White's overline wins, Black's is forbidden.
         assert_eq!(large(Rule::Renju, false, "..xxx_xx..."), (F5, false));
-        assert_eq!(large(Rule::Renju, true, "..xxx_xx..."), (Dead, true));
+        assert_eq!(large(Rule::Renju, true, "..xxx_xx..."), (OL, true));
         assert_eq!(large(Rule::Renju, true, ".x.xx_x...."), (B4, false));
         assert_eq!(large(Rule::Renju, true, "x..xx_..x.."), (B3, false));
         assert_eq!(large(Rule::Renju, false, "x..xx_..x.."), (F3S, false));
@@ -775,7 +1023,7 @@ mod tests {
     fn renju_flags_two_fours_on_one_line() {
         use Pattern::*;
         // Placing the center makes xxx.x.xxx: a five point on each side.
-        assert_eq!(large(Rule::Renju, true, "oxxx._.xxxo"), (Dead, true));
+        assert_eq!(large(Rule::Renju, true, "oxxx._.xxxo"), (OL, true));
         assert_eq!(large(Rule::Standard, true, "oxxx._.xxxo"), (F4, false));
         assert_eq!(large(Rule::Renju, false, "oxxx._.xxxo"), (F4, false));
         // A straight four is not two fours.

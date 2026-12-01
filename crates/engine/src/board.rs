@@ -760,7 +760,7 @@ impl Board {
         }
         let fours = cell.pattern[0]
             .iter()
-            .filter(|&&p| p == Pattern::B4 || p == Pattern::F4)
+            .filter(|&&p| p.is_block4() || p == Pattern::F4)
             .count();
         if fours >= 2 {
             return true;
