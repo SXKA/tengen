@@ -166,6 +166,10 @@ pub const PLAIN_BLEND: [i32; 3] = [BLEND_SCALE, 0, BLEND_SCALE];
 /// `VALUE_EVAL_MAX`.
 pub const RAW_LIMIT: i32 = 6000;
 
+/// Bound on an evaluation converted from raw units, whatever the `unit`:
+/// far from mate scores, and within the transposition table's 16 bits.
+pub const EVAL_LIMIT: i32 = 20_000;
+
 /// Where [`Weights::readout`] samples the evaluation, in thousandths of
 /// [`SCALE`].
 pub const READOUT_KNOTS: [i32; 6] = [0, 500, 1000, 2000, 4000, 8000];
@@ -351,7 +355,11 @@ impl Weights {
             window: window.unwrap_or_else(|| vec![0; WINDOW_WEIGHTS]),
             policy_cross: policy_cross.unwrap_or_else(|| vec![0; POLICY_CROSS_LEN]),
             blend: blend.unwrap_or_else(|| PLAIN_BLEND.to_vec()),
-            readout: readout.unwrap_or_else(|| READOUT_KNOTS.to_vec()),
+            // Knots are in millionths with a unit, thousandths without.
+            readout: readout.unwrap_or_else(|| match unit {
+                Some(_) => READOUT_KNOTS.iter().map(|k| k * 1000).collect(),
+                None => READOUT_KNOTS.to_vec(),
+            }),
             unit: match unit.as_deref() {
                 Some(&[u]) if u <= 0 => return Err(format!("unit: expected a positive value, got {u}")),
                 Some(&[u]) => u,
@@ -563,7 +571,8 @@ pub fn evaluate(board: &Board) -> Value {
 /// `unit` millionths of a raw unit making one [`SCALE`]: Rapfi's value
 /// readout (`readout` in millionths at [`READOUT_KNOTS`], linear in between
 /// and with slope one beyond; odd), rounded and clamped in raw units as
-/// Rapfi does, then converted to evaluation units.
+/// Rapfi does, then converted to evaluation units and kept within
+/// [`EVAL_LIMIT`].
 fn raw_values(unit: i32, readout: &[i32]) -> Box<[i32]> {
     let per_scale = unit as f64 / 1e6;
     let output = |v: i32| v as f64 / 1e6;
@@ -581,7 +590,9 @@ fn raw_values(unit: i32, readout: &[i32]) -> Box<[i32]> {
                 output(readout[hi - 1]) + t * (output(readout[hi]) - output(readout[hi - 1]))
             };
             let mapped = (y * per_scale).round().min(RAW_LIMIT as f64) * (raw as f64).signum();
-            (mapped * SCALE / per_scale).round() as i32
+            (mapped * SCALE / per_scale)
+                .round()
+                .clamp(-EVAL_LIMIT as f64, EVAL_LIMIT as f64) as i32
         })
         .collect()
 }
@@ -742,6 +753,25 @@ mod tests {
         // White to move against Black's open three.
         assert!(evaluate(&board) < -150, "{}", evaluate(&board));
         assert_eq!(win_probability(0), 0.5);
+    }
+
+    #[test]
+    fn raw_units_read_out_as_rapfi() {
+        let mut weights = DEFAULT_FACTORED.weights();
+        weights.unit = 100_000_000;
+        // Without a readout line, the identity curve in millionths.
+        let parsed = Weights::parse(&weights.to_string().replace("readout", "# readout")).unwrap();
+        let identity = raw_values(parsed.unit, &parsed.readout);
+        let at = |table: &[i32], raw: i32| table[(raw + RAW_LIMIT) as usize];
+        // 100 raw units make one SCALE: raw 50 is SCALE / 2.
+        assert_eq!(at(&identity, 50), (SCALE / 2.0) as i32);
+        assert_eq!(at(&identity, -50), -(SCALE / 2.0) as i32);
+        assert_eq!(at(&identity, 0), 0);
+        // A tiny unit cannot push evaluations near mate scores.
+        let extreme = raw_values(1, &parsed.readout);
+        assert_eq!(at(&extreme, RAW_LIMIT), EVAL_LIMIT);
+        assert_eq!(at(&extreme, -RAW_LIMIT), -EVAL_LIMIT);
+        assert!(Weights::parse(&weights.to_string().replace("unit 100000000", "unit 0")).is_err());
     }
 
     #[test]

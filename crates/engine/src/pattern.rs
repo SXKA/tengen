@@ -881,13 +881,23 @@ mod tests {
         p
     }
 
-    /// Every window of `cells` cells around an own center, as Rapfi lines
-    /// and as own/blocked bit masks without the center.
-    fn windows(cells: usize) -> impl Iterator<Item = (Vec<u8>, u32, u32)> {
+    /// Every window of `cells` cells around an own center with `left` and
+    /// `right` cells off the board at the ends, as Rapfi lines (off-board
+    /// cells count as opponent stones) and as own/blocked bit masks without
+    /// the center (off-board cells in both).
+    fn windows(cells: usize, left: usize, right: usize) -> impl Iterator<Item = (Vec<u8>, u32, u32)> {
         let mid = cells / 2;
-        (0..3u32.pow(cells as u32 - 1)).map(move |code| {
+        let inside = move |i: usize| i >= left && i < cells - right;
+        let free = (0..cells).filter(|&i| i != mid && inside(i)).count() as u32;
+        (0..3u32.pow(free)).map(move |code| {
             let (mut line, mut own, mut blocked, mut c) = (vec![0; cells], 0, 0, code);
             for i in (0..cells).filter(|&i| i != mid) {
+                if !inside(i) {
+                    line[i] = 1;
+                    own |= 1 << i;
+                    blocked |= 1 << i;
+                    continue;
+                }
                 match c % 3 {
                     0 => line[i] = 2,
                     1 => {
@@ -909,7 +919,7 @@ mod tests {
     fn freestyle_table_matches_rapfi_definition() {
         let tables = Tables::get();
         let mut memo = HashMap::new();
-        for (line, own, blocked) in windows(WINDOW_BITS as usize) {
+        for (line, own, blocked) in windows(WINDOW_BITS as usize, 0, 0) {
             assert_eq!(
                 tables.line(own, blocked),
                 rapfi_pattern(&line, false, false, &mut memo),
@@ -929,17 +939,27 @@ mod tests {
             let table = LineTable::get(rule, black).unwrap();
             let mut memo = HashMap::new();
             let mut seen = [0; Pattern::COUNT];
-            for (line, own, blocked) in windows(LARGE_CELLS) {
-                let entry = table.entry(own, blocked);
-                let expected = rapfi_pattern(&line, overline, renju_black, &mut memo);
-                assert_eq!(entry_pattern(entry), expected, "{rule} black={black} {line:?}");
-                // Renju forbids Black exactly the lines Rapfi calls overlines.
-                assert_eq!(
-                    entry & LINE_FORBIDDEN != 0,
-                    renju_black && expected == Pattern::OL,
-                    "{line:?}"
-                );
-                seen[expected as usize] += 1;
+            // The board edge can cut the window on either side, up to the
+            // center's neighbor.
+            let edges = (0..=LARGE_CENTER).flat_map(|l| (0..=LARGE_CENTER).map(move |r| (l, r)));
+            for (left, right) in edges {
+                for (line, own, blocked) in windows(LARGE_CELLS, left, right) {
+                    let entry = table.entry(own, blocked);
+                    let expected = rapfi_pattern(&line, overline, renju_black, &mut memo);
+                    assert_eq!(
+                        entry_pattern(entry),
+                        expected,
+                        "{rule} black={black} {line:?} edges {left},{right}"
+                    );
+                    // Renju forbids Black exactly the lines Rapfi calls
+                    // overlines.
+                    assert_eq!(
+                        entry & LINE_FORBIDDEN != 0,
+                        renju_black && expected == Pattern::OL,
+                        "{line:?}"
+                    );
+                    seen[expected as usize] += 1;
+                }
             }
             // Every pattern occurs, overlines only where they count.
             for p in Pattern::ALL {
