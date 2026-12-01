@@ -116,6 +116,13 @@ pub struct Weights {
     /// in thousandths of [`SCALE`], linear in between and with slope one
     /// beyond; odd. [`READOUT_KNOTS`] itself leaves values unchanged.
     pub readout: Vec<i32>,
+    /// Zero when the tables above are in evaluation units. Otherwise the
+    /// pattern, window and threat tables are in raw units, `unit` millionths
+    /// of which make one [`SCALE`], and `readout` is in millionths of
+    /// [`SCALE`]: the blend is computed and clamped to [`RAW_LIMIT`] in raw
+    /// units, as Rapfi does, and only the result read out and converted, so
+    /// nothing is rounded before the end.
+    pub unit: i32,
 }
 
 /// What the position demands, for the move-ordering cross table.
@@ -154,6 +161,10 @@ pub const BLEND_SCALE: i32 = 256;
 
 /// The blend that leaves the evaluation as the plain sum of its terms.
 pub const PLAIN_BLEND: [i32; 3] = [BLEND_SCALE, 0, BLEND_SCALE];
+
+/// Bound on the raw blended value when [`Weights::unit`] is set, as Rapfi's
+/// `VALUE_EVAL_MAX`.
+pub const RAW_LIMIT: i32 = 6000;
 
 /// Where [`Weights::readout`] samples the evaluation, in thousandths of
 /// [`SCALE`].
@@ -263,6 +274,7 @@ impl Factored {
             policy_cross: vec![0; POLICY_CROSS_LEN],
             blend: PLAIN_BLEND.to_vec(),
             readout: READOUT_KNOTS.to_vec(),
+            unit: 0,
         }
     }
 }
@@ -295,6 +307,7 @@ impl Weights {
         let mut policy_cross = None;
         let mut blend = None;
         let mut readout = None;
+        let mut unit = None;
         for line in text
             .lines()
             .map(str::trim)
@@ -320,6 +333,7 @@ impl Weights {
                 "policy_cross" => (&mut policy_cross, POLICY_CROSS_LEN),
                 "blend" => (&mut blend, PLAIN_BLEND.len()),
                 "readout" => (&mut readout, READOUT_KNOTS.len()),
+                "unit" => (&mut unit, 1),
                 _ => return Err(format!("unknown table {name}")),
             };
             if values.len() != len {
@@ -338,6 +352,11 @@ impl Weights {
             policy_cross: policy_cross.unwrap_or_else(|| vec![0; POLICY_CROSS_LEN]),
             blend: blend.unwrap_or_else(|| PLAIN_BLEND.to_vec()),
             readout: readout.unwrap_or_else(|| READOUT_KNOTS.to_vec()),
+            unit: match unit.as_deref() {
+                Some(&[u]) if u <= 0 => return Err(format!("unit: expected a positive value, got {u}")),
+                Some(&[u]) => u,
+                _ => 0,
+            },
             pcode,
         })
     }
@@ -359,6 +378,9 @@ impl std::fmt::Display for Weights {
         ] {
             let values: Vec<String> = table.iter().map(i32::to_string).collect();
             writeln!(f, "{name} {}", values.join(" "))?;
+        }
+        if self.unit != 0 {
+            writeln!(f, "unit {}", self.unit)?;
         }
         Ok(())
     }
@@ -402,6 +424,9 @@ pub struct CellValues {
     blend: Option<[i32; 3]>,
     /// [`Weights::readout`] in evaluation units, or `None` for no curve.
     readout: Option<[i32; 6]>,
+    /// With [`Weights::unit`] set: the evaluation for each raw blended
+    /// value from `-RAW_LIMIT` to `RAW_LIMIT`, read out and converted.
+    raw_values: Option<Box<[i32]>>,
 }
 
 impl CellValues {
@@ -431,10 +456,11 @@ impl CellValues {
                 .expect("policy cross table size"),
             window_active: weights.window.iter().any(|&v| v != 0),
             blend: (weights.blend != PLAIN_BLEND).then(|| weights.blend.clone().try_into().expect("blend size")),
-            readout: (weights.readout != READOUT_KNOTS).then(|| {
+            readout: (weights.unit == 0 && weights.readout != READOUT_KNOTS).then(|| {
                 let unit = |k: i32| (k as f64 * SCALE / 1000.0).round() as i32;
                 std::array::from_fn(|i| unit(weights.readout[i]))
             }),
+            raw_values: (weights.unit != 0).then(|| raw_values(weights.unit, &weights.readout)),
             cross_active: weights
                 .policy_cross
                 .chunks(Pattern4::COUNT * Pattern4::COUNT)
@@ -517,14 +543,47 @@ pub fn evaluate(board: &Board) -> Value {
     let values = board.values();
     let Some(weights) = values.blend else {
         let (current, _, threat) = terms(board, false);
-        return current + threat;
+        return match &values.raw_values {
+            Some(table) => table[((current + threat).clamp(-RAW_LIMIT, RAW_LIMIT) + RAW_LIMIT) as usize],
+            None => current + threat,
+        };
     };
     let (current, previous, threat) = terms(board, true);
     let value = (weights[0] * current + weights[1] * previous + weights[2] * threat) / BLEND_SCALE;
+    if let Some(table) = &values.raw_values {
+        return table[(value.clamp(-RAW_LIMIT, RAW_LIMIT) + RAW_LIMIT) as usize];
+    }
     match &values.readout {
         Some(knots) => read_out(value, knots),
         None => value,
     }
+}
+
+/// The evaluation for every raw value from `-RAW_LIMIT` to `RAW_LIMIT`,
+/// `unit` millionths of a raw unit making one [`SCALE`]: Rapfi's value
+/// readout (`readout` in millionths at [`READOUT_KNOTS`], linear in between
+/// and with slope one beyond; odd), rounded and clamped in raw units as
+/// Rapfi does, then converted to evaluation units.
+fn raw_values(unit: i32, readout: &[i32]) -> Box<[i32]> {
+    let per_scale = unit as f64 / 1e6;
+    let output = |v: i32| v as f64 / 1e6;
+    let knot = |v: i32| v as f64 / 1000.0;
+    let last = READOUT_KNOTS.len() - 1;
+    (-RAW_LIMIT..=RAW_LIMIT)
+        .map(|raw| {
+            let x = (raw as f64).abs() / per_scale;
+            let y = if x >= knot(READOUT_KNOTS[last]) {
+                output(readout[last]) + x - knot(READOUT_KNOTS[last])
+            } else {
+                let hi = (1..=last).find(|&i| x <= knot(READOUT_KNOTS[i])).unwrap_or(last);
+                let (x0, x1) = (knot(READOUT_KNOTS[hi - 1]), knot(READOUT_KNOTS[hi]));
+                let t = (x - x0) / (x1 - x0);
+                output(readout[hi - 1]) + t * (output(readout[hi]) - output(readout[hi - 1]))
+            };
+            let mapped = (y * per_scale).round().min(RAW_LIMIT as f64) * (raw as f64).signum();
+            (mapped * SCALE / per_scale).round() as i32
+        })
+        .collect()
 }
 
 /// The evaluation's terms for the side to move: the pattern value now, the
@@ -668,7 +727,7 @@ mod tests {
             board.play(Pos::new(x, y));
             let (current, _, threat) = terms(&board, false);
             assert_eq!(Features::of(&board).dot(&weights), current + threat);
-            if weights.blend == PLAIN_BLEND && weights.readout == READOUT_KNOTS {
+            if weights.blend == PLAIN_BLEND && weights.readout == READOUT_KNOTS && weights.unit == 0 {
                 assert_eq!(current + threat, evaluate(&board));
             }
         }

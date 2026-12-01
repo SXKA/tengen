@@ -1147,6 +1147,7 @@ fn fit(paths: &[&str], epochs: usize, per_code: bool, lambda: f64) -> Weights {
             policy_cross: vec![0; POLICY_CROSS_LEN],
             blend: eval::PLAIN_BLEND.to_vec(),
             readout: eval::READOUT_KNOTS.to_vec(),
+            unit: 0,
         };
         let valid_loss = loss(&codes, &valid, &as_params(&weights));
         eprintln!(
