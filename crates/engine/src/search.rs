@@ -1032,8 +1032,22 @@ static PARAMS_TEXT: OnceLock<String> = OnceLock::new();
 static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }; Rule::COUNT];
 
 /// Each rule's own values, over the defaults (as Rapfi keeps its search
-/// parameters per rule). Empty: every rule plays with the defaults.
-const RULE_OVERRIDES: [&str; Rule::COUNT] = [""; Rule::COUNT];
+/// parameters per rule), in [`Rule::ALL`] order. Standard and renju follow
+/// Rapfi's per-rule constants: Rapfi's own value converted to evaluation
+/// units where Tengen kept Rapfi's freestyle value, otherwise Tengen's
+/// value scaled by Rapfi's rule-to-freestyle ratio (shifted by the
+/// difference for the razoring offsets).
+const RULE_OVERRIDES: [&str; Rule::COUNT] = [
+    "",
+    "rfp_margin=75,rfp_improving=78,rfp_no_tt=25,razor_base=143,razor_margin=80,aspiration=9,fail_high_margin=11,\
+     lmr_scale=70,lmr_deeper=21,lmr_deeper_slope=4,lmr_deeper2=488,lmr_deeper2_slope=54,se_double_scale=60,\
+     se_double_cap=6,history_bonus=37,attack_history_div=107,history_div=267,counter_bonus=47",
+    "rfp_margin=109,rfp_improving=114,rfp_no_tt=25,razor_base=161,razor_margin=95,aspiration=10,fail_high_margin=15,\
+     lmr_scale=79,lmr_deeper=34,lmr_deeper2=445,se_margin=93,se_double_scale=58,se_double_cap=8,history_bonus=36,\
+     attack_history_div=110,history_div=268,counter_bonus=45",
+    "",
+    "",
+];
 
 /// The search parameters in use, before any rule's own values.
 #[inline]
