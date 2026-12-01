@@ -929,6 +929,9 @@ params! {
     /// Time: a fixed move time stops deepening after this many thousandths
     /// of it.
     time_movetime_soft = 500,
+    /// Time: with a single legal move, stop deepening after this many
+    /// thousandths of the time to stop at (0: at once).
+    time_only_move = 1000,
     /// Time: at most the clock over this many moves for one move.
     time_moves_hard = 7,
     /// Time: milliseconds left for process and protocol overhead...
@@ -1364,7 +1367,13 @@ impl<'a> Worker<'a> {
                 Some(optimum) => elapsed >= optimum,
                 None => false,
             };
-            let only_move = self.root_moves.len() == 1 && (limits.soft_ms.is_some() || limits.hard_ms.is_some());
+            // A single legal reply needs no choosing, but searching it on
+            // fills the table for the moves that follow (Rapfi does).
+            let only_move = self.root_moves.len() == 1
+                && limits
+                    .soft_ms
+                    .or(limits.hard_ms)
+                    .is_some_and(|ms| elapsed >= ms * scaled(self.p.time_only_move, 1000.0));
             if proven || timed || only_move {
                 break;
             }
