@@ -435,11 +435,13 @@ pub fn install(weights: &Weights) -> Result<(), String> {
         .map_err(|_| "evaluation weights are already in use".to_string())
 }
 
-/// The tables in the form the board and search use them.
+/// The tables in the form the board and search use them. Each color has
+/// its own value, threat, blend and readout tables (renju's differ; under
+/// the other rules both are the same).
 pub struct CellValues {
-    values: Box<[i32; PCODE_COUNT]>,
-    values_late: Box<[i32; PCODE_COUNT]>,
-    threat: Box<[i32; THREAT_COUNT]>,
+    values: Box<[[i32; PCODE_COUNT]; 2]>,
+    values_late: Box<[[i32; PCODE_COUNT]; 2]>,
+    threat: Box<[[i32; THREAT_COUNT]; 2]>,
     policy_own: Box<[i32; PCODE_COUNT]>,
     policy_opp: Box<[i32; PCODE_COUNT]>,
     window: [i32; WINDOW_WEIGHTS],
@@ -449,13 +451,16 @@ pub struct CellValues {
     /// Whether any window weight is not zero: the board counts open
     /// windows only then.
     window_active: bool,
-    /// [`Weights::blend`], or `None` for [`PLAIN_BLEND`].
-    blend: Option<[i32; 3]>,
-    /// [`Weights::readout`] in evaluation units, or `None` for no curve.
-    readout: Option<[i32; 6]>,
+    /// [`Weights::blend`], or `None` for [`PLAIN_BLEND`], by the side to
+    /// move.
+    blend: [Option<[i32; 3]>; 2],
+    /// [`Weights::readout`] in evaluation units, or `None` for no curve, by
+    /// the side to move.
+    readout: [Option<[i32; 6]>; 2],
     /// With [`Weights::unit`] set: the evaluation for each raw blended
-    /// value from `-RAW_LIMIT` to `RAW_LIMIT`, read out and converted.
-    raw_values: Option<Box<[i32]>>,
+    /// value from `-RAW_LIMIT` to `RAW_LIMIT`, read out and converted, by
+    /// the side to move.
+    raw_values: [Option<Box<[i32]>>; 2],
     /// [`Weights::forbidden_value`].
     forbidden_value: Option<i32>,
     /// [`Weights::forbidden_order`].
@@ -470,15 +475,41 @@ impl CellValues {
         if let Some(values) = INSTALLED.get() {
             return values;
         }
-        BUILT_IN[rule.index()].get_or_init(|| CellValues::new(&Weights::built_in(rule)))
+        BUILT_IN[rule.index()].get_or_init(|| match built_in_white_text(rule) {
+            Some(white) => CellValues::by_color(
+                &Weights::built_in(rule),
+                &Weights::parse(white).expect("built-in weights are valid"),
+            ),
+            None => CellValues::new(&Weights::built_in(rule)),
+        })
     }
 
-    /// Tables for arbitrary weights.
+    /// Tables for arbitrary weights, the same for both colors.
     pub fn new(weights: &Weights) -> CellValues {
+        CellValues::by_color(weights, weights)
+    }
+
+    /// Tables with `black`'s values, threat term, blend and readout for
+    /// Black and `white`'s for White (as Rapfi's renju tables); move
+    /// ordering and windows from `black`.
+    pub fn by_color(black: &Weights, white: &Weights) -> CellValues {
+        let weights = black;
+        fn both<const N: usize>(black: &[i32], white: &[i32], what: &str) -> Box<[[i32; N]; 2]> {
+            let table = |t: &[i32]| -> [i32; N] { t.try_into().unwrap_or_else(|_| panic!("{what} table size")) };
+            Box::new([table(black), table(white)])
+        }
+        let blend = |w: &Weights| (w.blend != PLAIN_BLEND).then(|| w.blend.clone().try_into().expect("blend size"));
+        let readout = |w: &Weights| {
+            (w.unit == 0 && w.readout != READOUT_KNOTS).then(|| {
+                let unit = |k: i32| (k as f64 * SCALE / 1000.0).round() as i32;
+                std::array::from_fn(|i| unit(w.readout[i]))
+            })
+        };
+        let raw = |w: &Weights| (w.unit != 0).then(|| raw_values(w.unit, &w.readout));
         CellValues {
-            values: weights.pcode.clone().try_into().expect("pcode table size"),
-            values_late: weights.pcode_late.clone().try_into().expect("pcode table size"),
-            threat: weights.threat.clone().try_into().expect("threat table size"),
+            values: both(&black.pcode, &white.pcode, "pcode"),
+            values_late: both(&black.pcode_late, &white.pcode_late, "pcode"),
+            threat: both(&black.threat, &white.threat, "threat"),
             policy_own: weights.policy_own.clone().try_into().expect("policy table size"),
             policy_opp: weights.policy_opp.clone().try_into().expect("policy table size"),
             window: weights.window.clone().try_into().expect("window table size"),
@@ -488,12 +519,9 @@ impl CellValues {
                 .try_into()
                 .expect("policy cross table size"),
             window_active: weights.window.iter().any(|&v| v != 0),
-            blend: (weights.blend != PLAIN_BLEND).then(|| weights.blend.clone().try_into().expect("blend size")),
-            readout: (weights.unit == 0 && weights.readout != READOUT_KNOTS).then(|| {
-                let unit = |k: i32| (k as f64 * SCALE / 1000.0).round() as i32;
-                std::array::from_fn(|i| unit(weights.readout[i]))
-            }),
-            raw_values: (weights.unit != 0).then(|| raw_values(weights.unit, &weights.readout)),
+            blend: [blend(black), blend(white)],
+            readout: [readout(black), readout(white)],
+            raw_values: [raw(black), raw(white)],
             forbidden_value: weights.forbidden_value,
             forbidden_order: weights.forbidden_order,
             cross_active: weights
@@ -556,16 +584,17 @@ impl CellValues {
         self.policy_own[own as usize] + self.policy_opp[opp as usize]
     }
 
-    /// Value of a cell with pattern code `code`, early in the game.
+    /// Value for the color with index `color` of a cell with its pattern
+    /// code `code`, early in the game.
     #[inline]
-    pub fn value(&self, code: PatternCode) -> i32 {
-        self.values[code as usize]
+    pub fn value(&self, color: usize, code: PatternCode) -> i32 {
+        self.values[color][code as usize]
     }
 
-    /// Value of a cell with pattern code `code`, late in the game.
+    /// The same late in the game.
     #[inline]
-    pub fn value_late(&self, code: PatternCode) -> i32 {
-        self.values_late[code as usize]
+    pub fn value_late(&self, color: usize, code: PatternCode) -> i32 {
+        self.values_late[color][code as usize]
     }
 }
 
@@ -595,19 +624,20 @@ pub fn threat_mask(board: &Board, us: Color) -> usize {
 #[inline]
 pub fn evaluate(board: &Board) -> Value {
     let values = board.values();
-    let Some(weights) = values.blend else {
+    let us = board.side_to_move().index();
+    let Some(weights) = values.blend[us] else {
         let (current, _, threat) = terms(board, false);
-        return match &values.raw_values {
+        return match &values.raw_values[us] {
             Some(table) => table[((current + threat).clamp(-RAW_LIMIT, RAW_LIMIT) + RAW_LIMIT) as usize],
             None => current + threat,
         };
     };
     let (current, previous, threat) = terms(board, true);
     let value = (weights[0] * current + weights[1] * previous + weights[2] * threat) / BLEND_SCALE;
-    if let Some(table) = &values.raw_values {
+    if let Some(table) = &values.raw_values[us] {
         return table[(value.clamp(-RAW_LIMIT, RAW_LIMIT) + RAW_LIMIT) as usize];
     }
-    match &values.readout {
+    match &values.readout[us] {
         Some(knots) => read_out(value, knots),
         None => value,
     }
@@ -660,7 +690,7 @@ fn terms(board: &Board, previous: bool) -> (i32, i32, i32) {
     }
     let early = board.pattern_value(us) - board.pattern_value(them) + window_early;
     let late = board.pattern_value_late(us) - board.pattern_value_late(them) + window_late;
-    let threat = values.threat[threat_mask(board, us)];
+    let threat = values.threat[us.index()][threat_mask(board, us)];
     let previous = if previous {
         let ((us_early, us_late), (them_early, them_late)) =
             (board.previous_pattern_values(us), board.previous_pattern_values(them));
