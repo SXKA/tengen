@@ -2,7 +2,7 @@
 # Smaller knobs never tuned before: threat move counts, distances,
 # quiescence breadth, extension and reduction plies. Starts are the defaults.
 lmp_threat_keep       14     6     14     0.7   0.02
-se_double_cap          4     0     10     1     0.02
+se_double_cap          7     0     10     1     0.02
 useless_distance       4     2      8     0.7   0.02
 qsearch_plain_fours    4     4     12     1     0.02
 qsearch_near_square    2     1      4     0.5   0.02
