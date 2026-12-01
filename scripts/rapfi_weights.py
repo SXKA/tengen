@@ -1,6 +1,9 @@
-"""Convert Rapfi's classical freestyle model into a Tengen weights file.
+"""Convert one rule of Rapfi's classical model into a Tengen weights file.
 
-Usage: python3 scripts/rapfi_weights.py MODEL.bin BASE_WEIGHTS.txt OUT.txt
+Usage: python3 scripts/rapfi_weights.py MODEL.bin BASE_WEIGHTS.txt OUT.txt [SLOT]
+
+SLOT is Rapfi's table: 0 freestyle (the default), 1 standard, 2 renju for
+Black, 3 renju for White.
 
 MODEL.bin is a Rapfi classical model (LZ4 stream, e.g. model260809.bin from
 https://github.com/dhbloo/rapfi); BASE_WEIGHTS.txt supplies the move-ordering
@@ -16,12 +19,18 @@ import lz4.frame
 
 RAPFI = ["DEAD", "OL", "B1", "F1", "B2", "F2", "F2A", "F2B", "B3", "B3S", "F3", "F3S",
          "B4", "B4S", "F4", "F5"]
-# Rapfi's freestyle blend of the current pattern value, the one before the last
-# move and the threat term (eval/eval.cpp), and its value readout knots
-# (value_readout_knots in config.toml), which the model file does not hold.
-BLEND = [149, 106, 267]
-READOUT = [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536,
-           4.91760799866031, 7.3644430081849706]
+# Rapfi's blend of the current pattern value, the one before the last move and
+# the threat term (ClassicalValueBlendWeights in eval/eval.cpp), and its value
+# readout knots (value_readout_knots* in config.toml), per table; the model
+# file holds neither.
+BLEND = [[149, 106, 267], [155, 116, 268], [137, 122, 263], [138, 125, 261]]
+READOUT = [
+    [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536, 4.91760799866031, 7.3644430081849706],
+    [0.0, 0.5376945460648732, 1.2355266357499173, 2.82156114592412, 5.68564079623083, 7.323674507742356],
+    [0.0, 0.5396545700569862, 1.1969488359289335, 2.773769303482245, 5.6805632983918555, 8.580906646954922],
+    [0.0, 0.5407858527740186, 1.1381487167274864, 2.721783913646255, 5.6300009341782165, 8.7169953036721],
+]
+SLOT_NAMES = ["Freestyle", "Standard", "Renju (Black)", "Renju (White)"]
 TENGEN = ["DEAD", "B1", "F1", "B2", "F2", "F2A", "F2B", "B3", "F3", "F3S", "B4", "F4", "F5"]
 
 
@@ -33,7 +42,7 @@ def codes(n):
     return out
 
 
-def main(model, base, out, scale_override=None):
+def main(model, base, out, slot=0, scale_override=None):
     data = lz4.frame.decompress(open(model, "rb").read())
     sf = struct.unpack_from("<d", data, 0)[0]
     rc = codes(16)
@@ -41,8 +50,8 @@ def main(model, base, out, scale_override=None):
     evals = struct.unpack_from(f"<{4 * pn}h", data, 8)
     off = 8 + 8 * pn
     threats = struct.unpack_from(f"<{4 * 2048}h", data, off)
-    ev = evals[:pn]  # freestyle slot
-    th = threats[:2048]
+    ev = evals[slot * pn:(slot + 1) * pn]
+    th = threats[slot * 2048:(slot + 1) * 2048]
     k = 200.0 / sf if scale_override is None else scale_override
     tmap = [RAPFI.index(p) for p in TENGEN]
     tc = codes(13)
@@ -60,7 +69,7 @@ def main(model, base, out, scale_override=None):
     keep = [l for l in open(base).read().splitlines()
             if l.split(" ", 1)[0] in ("policy_own", "policy_opp", "policy_cross")]
     with open(out, "w") as f:
-        f.write("# Freestyle evaluation converted from Rapfi's classical model\n")
+        f.write(f"# {SLOT_NAMES[slot]} evaluation converted from Rapfi's classical model\n")
         f.write("# (https://github.com/dhbloo/rapfi, GPL-3.0) by scripts/rapfi_weights.py,\n")
         f.write(f"# scaled by {k:.4f} from Rapfi's scaling factor {sf:.3f}.\n")
         f.write("pcode " + " ".join(map(str, pcode)) + "\n")
@@ -68,11 +77,11 @@ def main(model, base, out, scale_override=None):
         f.write("threat " + " ".join(map(str, threat)) + "\n")
         for l in keep:
             f.write(l + "\n")
-        f.write("blend " + " ".join(map(str, BLEND)) + "\n")
-        f.write("readout " + " ".join(str(round(1000 * x)) for x in READOUT) + "\n")
+        f.write("blend " + " ".join(map(str, BLEND[slot])) + "\n")
+        f.write("readout " + " ".join(str(round(1000 * x)) for x in READOUT[slot]) + "\n")
     print("scale", sf, "k", k, "pcode range", min(pcode), max(pcode),
           "threat range", min(threat), max(threat))
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4], *(float(x) for x in sys.argv[4:5]))
+    main(*sys.argv[1:4], *(int(x) for x in sys.argv[4:5]), *(float(x) for x in sys.argv[5:6]))
