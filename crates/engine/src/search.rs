@@ -1022,6 +1022,9 @@ impl Params {
 }
 
 static PARAMS: OnceLock<Params> = OnceLock::new();
+/// Set when [`set_params`] chose the parameters for every rule. `PARAMS`
+/// alone cannot tell: [`params`] fills it with the defaults on first use.
+static EXPLICIT: OnceLock<()> = OnceLock::new();
 /// The text [`set_params_text`] was given, applied over each rule's own
 /// values.
 static PARAMS_TEXT: OnceLock<String> = OnceLock::new();
@@ -1043,14 +1046,17 @@ pub fn params() -> &'static Params {
 /// [`set_params_text`]. After [`set_params`], its parameters under every
 /// rule.
 pub fn params_for(rule: Rule) -> &'static Params {
-    RULE_PARAMS[rule.index()].get_or_init(|| {
-        let text = match PARAMS_TEXT.get() {
-            Some(text) => text.as_str(),
-            None if PARAMS.get().is_some() => return *params(),
-            None => "",
-        };
-        over_rule(RULE_OVERRIDES[rule.index()], text).expect("rule parameters are valid")
-    })
+    RULE_PARAMS[rule.index()].get_or_init(|| rule_params(rule, &RULE_OVERRIDES))
+}
+
+/// The parameters under `rule` with `overrides` as the rules' own values.
+fn rule_params(rule: Rule, overrides: &[&str; Rule::COUNT]) -> Params {
+    let text = match PARAMS_TEXT.get() {
+        Some(text) => text.as_str(),
+        None if EXPLICIT.get().is_some() => return *params(),
+        None => "",
+    };
+    over_rule(overrides[rule.index()], text).expect("rule parameters are valid")
 }
 
 /// The defaults with a rule's own values `rule` over them and `text` over
@@ -1067,6 +1073,9 @@ pub fn set_params(params: Params) -> Result<(), String> {
     }
     PARAMS
         .set(params)
+        .map_err(|_| "search parameters are already in use".to_string())?;
+    EXPLICIT
+        .set(())
         .map_err(|_| "search parameters are already in use".to_string())
 }
 
@@ -2483,6 +2492,16 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         let changed = Params::parse("time_optimum=850,tt_age_weight=3").unwrap();
         assert_eq!((changed.time_optimum, changed.tt_age_weight), (850, 3));
         assert!(Params::parse("no_such_param=1").is_err());
+    }
+
+    #[test]
+    fn rule_values_apply_after_the_defaults_were_read() {
+        // Time management reads the defaults before every search; that must
+        // not switch the rules' own values off.
+        let _ = params();
+        let overrides = ["", "rfp_margin=1", "", "", ""];
+        assert_eq!(rule_params(Rule::Standard, &overrides).rfp_margin, 1);
+        assert_eq!(rule_params(Rule::Freestyle, &overrides), Params::default());
     }
 
     #[test]
