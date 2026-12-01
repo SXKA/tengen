@@ -538,6 +538,9 @@ struct LateMove {
     /// The depth the move would be searched to without reduction, in
     /// hundredths of a ply.
     new_fdepth: i32,
+    /// At a PV node, the node's window over the root's, in hundredths
+    /// (`lmr_pv_delta`); zero elsewhere.
+    pv_share: i32,
 }
 
 impl Params {
@@ -558,6 +561,11 @@ impl Params {
         } else {
             r * PLY
         };
+        // Rapfi's PV nodes reduce less the wider their window is against
+        // the root's, never below none on that account.
+        if m.pv_share != 0 && self.lmr_pv_delta != 0 {
+            r = (r - m.pv_share * self.lmr_pv_delta / 100).max(r.min(0));
+        }
         // Down to one ply (none left if the move is already at one).
         r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0))
     }
@@ -785,6 +793,10 @@ params! {
     lmr_cut_node = 1,
     /// Late move reductions: plies less at nodes that were on the PV.
     lmr_tt_pv = 1,
+    /// Late move reductions at PV nodes: less by the node's window over the
+    /// root's, this many hundredths of a ply for a window as wide (Rapfi:
+    /// 100, its `delta / rootDelta`; 0 off).
+    lmr_pv_delta = 0,
     /// Late move reductions: plies less when the position improves.
     lmr_improving = 0,
     /// Late move reductions: plies less for our threes and forced replies.
@@ -1102,6 +1114,8 @@ struct Worker<'a> {
     flushed: u64,
     seldepth: usize,
     root_depth: i32,
+    /// The root's window in the current aspiration search.
+    root_delta: Value,
     history: Box<[[i32; CELLS]; 2]>,
     /// History of attacking moves (an open three or more for the mover),
     /// kept apart from quiet moves as in Rapfi.
@@ -1140,6 +1154,7 @@ impl<'a> Worker<'a> {
             flushed: 0,
             seldepth: 0,
             root_depth: 0,
+            root_delta: 2 * INFINITE,
             history: Box::new([[0; CELLS]; 2]),
             attack_history: Box::new([[0; CELLS]; 2]),
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
@@ -1375,6 +1390,7 @@ impl<'a> Worker<'a> {
     }
 
     fn search_root(&mut self, mut alpha: Value, beta: Value, depth: i32) -> Value {
+        self.root_delta = beta - alpha;
         let mut best = -INFINITE;
         for i in 0..self.root_moves.len() {
             let pos = self.root_moves[i].pos;
@@ -1934,6 +1950,11 @@ impl<'a> Worker<'a> {
                         continuous,
                         far,
                         new_fdepth,
+                        pv_share: if PV {
+                            (beta - alpha) * PLY / self.root_delta.max(1)
+                        } else {
+                            0
+                        },
                     });
                 }
                 v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
@@ -2320,6 +2341,22 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
         assert_eq!(r(&|m| m.improving = true), -4 * PLY);
         assert_eq!(r(&|m| m.threat = true), -8 * PLY);
         assert_eq!(r(&|m| m.continuous = true), -16 * PLY);
+        // A PV node's window counts only when weighed, and as a share of
+        // the root's.
+        assert_eq!(r(&|m| m.pv_share = 50), 0);
+        let pv = lmr_params("lmr_pv_delta=150");
+        let share = |s: i32, table: i32| {
+            pv.lmr(&LateMove {
+                pv_share: s,
+                table,
+                ..late_move()
+            })
+        };
+        assert_eq!(share(50, 200) - share(0, 200), -75);
+        // It never takes the reduction below none, but leaves a negative
+        // one (an extension) alone.
+        assert_eq!(share(100, 1), 0);
+        assert_eq!(share(100, -1), -PLY);
         // A killer is not reduced more for being at a cut node, and a
         // killer elsewhere is not reduced less.
         assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
