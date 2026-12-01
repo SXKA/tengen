@@ -480,11 +480,12 @@ struct RootMove {
     pv: Vec<Pos>,
 }
 
-/// Late move reduction table, indexed by depth and move number.
-fn reductions() -> &'static [[u8; 64]; 64] {
-    static TABLE: OnceLock<[[u8; 64]; 64]> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let p = params();
+/// Late move reduction table under `rule`, indexed by depth and move
+/// number.
+fn reductions(rule: Rule) -> &'static [[u8; 64]; 64] {
+    static TABLE: [OnceLock<[[u8; 64]; 64]>; Rule::COUNT] = [const { OnceLock::new() }; Rule::COUNT];
+    TABLE[rule.index()].get_or_init(|| {
+        let p = params_for(rule);
         let (base, scale) = (p.lmr_base as f64 / 100.0, p.lmr_scale as f64 / 100.0);
         let mut t = [[0; 64]; 64];
         for (d, row) in t.iter_mut().enumerate().skip(1) {
@@ -496,11 +497,12 @@ fn reductions() -> &'static [[u8; 64]; 64] {
     })
 }
 
-/// The late move reduction table in hundredths of a ply, unrounded.
-fn reductions_frac() -> &'static [[i32; 64]; 64] {
-    static TABLE: OnceLock<[[i32; 64]; 64]> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let p = params();
+/// The late move reduction table under `rule` in hundredths of a ply,
+/// unrounded.
+fn reductions_frac(rule: Rule) -> &'static [[i32; 64]; 64] {
+    static TABLE: [OnceLock<[[i32; 64]; 64]>; Rule::COUNT] = [const { OnceLock::new() }; Rule::COUNT];
+    TABLE[rule.index()].get_or_init(|| {
+        let p = params_for(rule);
         let (base, scale) = (p.lmr_base as f64, p.lmr_scale as f64);
         let mut t = [[0; 64]; 64];
         for (d, row) in t.iter_mut().enumerate().skip(1) {
@@ -1020,18 +1022,62 @@ impl Params {
 }
 
 static PARAMS: OnceLock<Params> = OnceLock::new();
+/// The text [`set_params_text`] was given, applied over each rule's own
+/// values.
+static PARAMS_TEXT: OnceLock<String> = OnceLock::new();
+/// The parameters per rule, made on first use.
+static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }; Rule::COUNT];
 
-/// The search parameters in use.
+/// Each rule's own values, over the defaults (as Rapfi keeps its search
+/// parameters per rule). Empty: every rule plays with the defaults.
+const RULE_OVERRIDES: [&str; Rule::COUNT] = [""; Rule::COUNT];
+
+/// The search parameters in use, before any rule's own values.
 #[inline]
 pub fn params() -> &'static Params {
     PARAMS.get_or_init(Params::default)
 }
 
-/// Use `params` for the rest of the process. Must come before the first
-/// search; fails afterwards.
+/// The search parameters in use under `rule`: the defaults with the rule's
+/// own values over them, and over those the text given to
+/// [`set_params_text`]. After [`set_params`], its parameters under every
+/// rule.
+pub fn params_for(rule: Rule) -> &'static Params {
+    RULE_PARAMS[rule.index()].get_or_init(|| {
+        let text = match PARAMS_TEXT.get() {
+            Some(text) => text.as_str(),
+            None if PARAMS.get().is_some() => return *params(),
+            None => "",
+        };
+        over_rule(RULE_OVERRIDES[rule.index()], text).expect("rule parameters are valid")
+    })
+}
+
+/// The defaults with a rule's own values `rule` over them and `text` over
+/// both.
+fn over_rule(rule: &str, text: &str) -> Result<Params, String> {
+    Params::parse(&format!("{rule},{text}"))
+}
+
+/// Use `params` for the rest of the process, under every rule. Must come
+/// before the first search; fails afterwards.
 pub fn set_params(params: Params) -> Result<(), String> {
+    if RULE_PARAMS.iter().any(|p| p.get().is_some()) {
+        return Err("search parameters are already in use".to_string());
+    }
     PARAMS
         .set(params)
+        .map_err(|_| "search parameters are already in use".to_string())
+}
+
+/// Use the parameters `text` names (as [`Params::parse`] reads them) for the
+/// rest of the process, over each rule's own values. Must come before the
+/// first search; fails afterwards.
+pub fn set_params_text(text: &str) -> Result<(), String> {
+    let params = Params::parse(text)?;
+    set_params(params)?;
+    PARAMS_TEXT
+        .set(text.to_string())
         .map_err(|_| "search parameters are already in use".to_string())
 }
 
@@ -1075,6 +1121,7 @@ struct Worker<'a> {
 impl<'a> Worker<'a> {
     fn new(shared: &'a Shared, id: usize, board: Board) -> Worker<'a> {
         let plies = MAX_PLY + 4;
+        let p = *params_for(board.rule());
         Worker {
             shared,
             id,
@@ -1092,7 +1139,7 @@ impl<'a> Worker<'a> {
             move_p4: vec![Pattern4::None; plies],
             excluded: vec![Pos::NONE; plies],
             double_ext: vec![0; plies],
-            p: *params(),
+            p,
             evals: vec![0; plies],
             pv: (0..plies).map(|_| Vec::with_capacity(32)).collect(),
             lists: (0..plies).map(|_| Vec::with_capacity(128)).collect(),
@@ -1332,7 +1379,7 @@ impl<'a> Worker<'a> {
                 -self.search::<true>(-beta, -alpha, (depth - 1) * PLY, 1, false)
             } else {
                 let r = if depth >= self.p.root_lmr_depth && i >= self.p.root_lmr_moves.max(0) as usize && !tactical {
-                    (reductions()[depth.min(63) as usize][i.min(63)] as i32 - self.p.root_lmr_less)
+                    (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32 - self.p.root_lmr_less)
                         .min(depth - 2)
                         .max(0)
                 } else {
@@ -1863,8 +1910,8 @@ impl<'a> Worker<'a> {
                         (false, false)
                     };
                     r = self.p.lmr(&LateMove {
-                        table: reductions()[d][m] as i32,
-                        table_frac: reductions_frac()[d][m],
+                        table: reductions(self.board.rule())[d][m] as i32,
+                        table_frac: reductions_frac(self.board.rule())[d][m],
                         cut_node,
                         killer,
                         tt_pv,
@@ -2184,6 +2231,20 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    #[test]
+    fn given_parameters_win_over_a_rules_own() {
+        let defaults = Params::default();
+        assert_eq!(over_rule("", "").unwrap().lmr_scale, defaults.lmr_scale);
+        assert_eq!(over_rule("lmr_scale=90", "").unwrap().lmr_scale, 90);
+        let both = over_rule("lmr_scale=90,lmr_base=120", "lmr_scale=110").unwrap();
+        assert_eq!((both.lmr_scale, both.lmr_base), (110, 120));
+        assert!(over_rule("no_such=1", "").is_err());
+        // Every rule's own values parse.
+        for text in RULE_OVERRIDES {
+            over_rule(text, "").unwrap();
+        }
     }
 
     #[test]

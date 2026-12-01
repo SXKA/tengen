@@ -489,7 +489,7 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--params") {
         let text = args.get(i + 1).cloned().unwrap_or_default();
         let params = tengen_engine::search::Params::parse(&text);
-        if let Err(e) = params.and_then(tengen_engine::search::set_params) {
+        if let Err(e) = params.and_then(|_| tengen_engine::search::set_params_text(&text)) {
             eprintln!("--params {text}: {e}");
             std::process::exit(2);
         }
