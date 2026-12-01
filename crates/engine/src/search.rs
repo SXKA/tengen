@@ -1034,7 +1034,16 @@ static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }
 
 /// Each rule's own values, over the defaults (as Rapfi keeps its search
 /// parameters per rule). Empty: every rule plays with the defaults.
-const RULE_OVERRIDES: [&str; Rule::COUNT] = [""; Rule::COUNT];
+const RULE_OVERRIDES: [&str; Rule::COUNT] = [
+    "",
+    "",
+    // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms).
+    "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
+     futility_margin=108,futility_score_cap=431,lmp_base=6,lmp_power=141,fail_high_margin=16,lmr_base=121,\
+     lmr_scale=98,lmr_history=5717,se_reduction=60",
+    "",
+    "",
+];
 
 /// The search parameters in use, before any rule's own values.
 #[inline]
