@@ -54,6 +54,14 @@ on:
         type: choice
         options: [tengen, rapfi, rapfi-candidates]
         default: tengen
+      opponents:
+        description: Which Rapfi Tengen plays (classical alone saves half the machines)
+        type: choice
+        options: [both, classical, nnue]
+        default: both
+      tengen_args:
+        description: Extra arguments for Tengen, e.g. --params name=value,... (empty for none)
+        default: ""
       rapfi_candidates:
         description: Rapfi's candidate range (empty for its configuration's, square3_line4)
         type: choice
@@ -126,7 +134,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        evaluation: [nnue, classical]
+        evaluation: >-
+          ${{ fromJSON(inputs.opponents == 'classical' && '["classical"]'
+          || inputs.opponents == 'nnue' && '["nnue"]' || '["nnue", "classical"]') }}
         # Four machines share each opponent's games.
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
@@ -159,6 +169,7 @@ jobs:
           chmod +x rapfi/*/pbrain-rapfi
           new=target/release/pbrain-tengen
           [ -n "${{ inputs.tengen_candidates }}" ] && new="$new --candidates ${{ inputs.tengen_candidates }}"
+          [ -n "${{ inputs.tengen_args }}" ] && new="$new ${{ inputs.tengen_args }}"
           base=rapfi/${{ matrix.evaluation }}/pbrain-rapfi
           title="Tengen against Rapfi (${{ matrix.evaluation }})"
           if [ "${{ inputs.players }}" = rapfi ]; then
