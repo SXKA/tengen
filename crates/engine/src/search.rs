@@ -931,7 +931,7 @@ params! {
     time_movetime_soft = 500,
     /// Time: with a single legal move, stop deepening after this many
     /// thousandths of the time to stop at (0: at once).
-    time_only_move = 0,
+    time_only_move = 1000,
     /// Time: at most the clock over this many moves for one move.
     time_moves_hard = 7,
     /// Time: milliseconds left for process and protocol overhead...
