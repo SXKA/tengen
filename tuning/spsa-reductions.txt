@@ -16,9 +16,9 @@ useless_far_opponent   1     0      4     0.5   0.02
 useless_far_own        0     0      3     0.5   0.02
 se_depth               7     4     12     0.7   0.02
 se_tt_depth            2     0      5     0.6   0.02
-se_margin             88    20    250    10     0.02
-se_former_pv         100     0    250    12     0.02
+se_margin            146    20    250    10     0.02
+se_former_pv         172     0    250    12     0.02
 se_reduction          58    30     80     4     0.02
-se_double_base        29     0    120     5     0.02
-se_double_scale       71     0    200     8     0.02
+se_double_base        50     0    120     5     0.02
+se_double_scale      122     0    200     8     0.02
 se_double_max         11     0     30     1.5   0.02

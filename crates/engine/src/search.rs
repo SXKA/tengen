@@ -847,21 +847,22 @@ params! {
     /// Singular extension: the table entry at most this much shallower.
     se_tt_depth = 2,
     /// Singular extension: margin below the table value, hundredths per
-    /// ply.
-    se_margin = 88,
+    /// ply (Rapfi: 0.85 of its units per ply, 146 hundredths of ours).
+    se_margin = 146,
     /// Singular extension: more margin, hundredths per ply, at nodes that
-    /// were on the PV.
-    se_former_pv = 100,
+    /// were on the PV (Rapfi: one of its units, 172 hundredths of ours).
+    se_former_pv = 172,
     /// Singular extension: the exclusion search reduced by this many
     /// hundredths of the depth.
     se_reduction = 58,
     /// Double extension: margin below the singular beta, less
-    /// `min(depth * se_double_scale / 100, se_double_cap)`.
-    se_double_base = 29,
+    /// `min(depth * se_double_scale / 100, se_double_cap)` (Rapfi: 29, 0.71
+    /// and 4 of its units, converted).
+    se_double_base = 50,
     /// See `se_double_base`.
-    se_double_scale = 71,
+    se_double_scale = 122,
     /// See `se_double_base`.
-    se_double_cap = 4,
+    se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
     /// Late move reductions: from this depth on.
