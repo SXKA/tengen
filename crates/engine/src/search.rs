@@ -556,16 +556,18 @@ impl Params {
         r += self.useless_far_opponent * m.far.0 as i32 + self.useless_far_own * m.far.1 as i32;
         // In hundredths: the table unrounded when lmr_frac is on, the
         // adjustments whole plies.
-        r = if self.lmr_frac != 0 {
-            m.table_frac - self.lmr_frac_bias + (r - m.table) * PLY
+        let mut table = if self.lmr_frac != 0 {
+            m.table_frac - self.lmr_frac_bias
         } else {
-            r * PLY
+            m.table * PLY
         };
-        // Rapfi's PV nodes reduce less the wider their window is against
-        // the root's, never below none on that account.
+        // Rapfi's PV nodes take the share of the root's window their own
+        // window spans off the table entry, down to none, before any
+        // adjustment.
         if m.pv_share != 0 && self.lmr_pv_delta != 0 {
-            r = (r - m.pv_share * self.lmr_pv_delta / 100).max(r.min(0));
+            table = (table - m.pv_share * self.lmr_pv_delta / 100).max(table.min(0));
         }
+        r = table + (r - m.table) * PLY;
         // Down to one ply (none left if the move is already at one).
         r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0))
     }
@@ -2353,10 +2355,21 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
             })
         };
         assert_eq!(share(50, 200) - share(0, 200), -75);
-        // It never takes the reduction below none, but leaves a negative
-        // one (an extension) alone.
+        // It takes the table entry down to none, not below (a negative
+        // entry is left alone), and the adjustments apply after it, as in
+        // Rapfi.
         assert_eq!(share(100, 1), 0);
         assert_eq!(share(100, -1), -PLY);
+        let adjusted = |table: i32| {
+            pv.lmr(&LateMove {
+                pv_share: 100,
+                table,
+                cut_node: true,
+                ..late_move()
+            })
+        };
+        assert_eq!(adjusted(1), PLY);
+        assert_eq!(adjusted(0), PLY);
         // A killer is not reduced more for being at a cut node, and a
         // killer elsewhere is not reduced less.
         assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
