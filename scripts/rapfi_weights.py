@@ -76,8 +76,11 @@ def main(model, base, out):
     own = lambda c: scores[2 * c]
     opp = lambda c: scores[2 * c + 1]
     w_sa, w_sd, w_oa, w_od = POLICY_BLEND
-    policy_own = [round((w_sa * own(c) + w_od * opp(c)) / 256) for c in range(pn)]
-    policy_opp = [round((w_sd * opp(c) + w_oa * own(c)) / 256) for c in range(pn)]
+    # Overline codes take the dead line's scores, as in pcode above: Rapfi's
+    # freestyle tables never see one, but the other rules use these tables.
+    as_dead = [rc[tuple(sorted(dead if p == ol else p for p in t))] for t in sorted(rc, key=rc.get)]
+    policy_own = [round((w_sa * own(as_dead[c]) + w_od * opp(as_dead[c])) / 256) for c in range(pn)]
+    policy_opp = [round((w_sd * opp(as_dead[c]) + w_oa * own(as_dead[c])) / 256) for c in range(pn)]
     off += 4 * pn * 4
     assert data[off:off + 8] == b"RFCLMOD1", "no move-ordering block in the model"
     header = struct.unpack_from("<6I", data, off + 8)
