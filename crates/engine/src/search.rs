@@ -2228,10 +2228,10 @@ impl<'a> Worker<'a> {
         movegen::generate_fours(&mut self.board, &mut list);
         // Rapfi's quiescent VCF only continues next to the attacker's own
         // last move: within two cells, or four along a line.
+        let forbidden_blocks =
+            self.p.qsearch_forbidden_fours != 0 && us == Color::White && self.board.rule() == Rule::Renju;
         if let Some(last) = self.board.stone_of(us, 0) {
             let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
-            let forbidden_blocks =
-                self.p.qsearch_forbidden_fours != 0 && us == Color::White && self.board.rule() == Rule::Renju;
             let board = &mut self.board;
             list.retain(|m| near_last(m.pos, last, square, line) || forbidden_blocks && unblockable_four(board, m.pos));
         }
@@ -2240,8 +2240,10 @@ impl<'a> Worker<'a> {
         if qply >= self.p.qsearch_plain_fours.max(4) as usize
             && (self.q_p4[ply - 2] < Pattern4::DBlock4Plus || self.q_p4[ply - 4] < Pattern4::DBlock4Plus)
         {
-            let board = &self.board;
-            list.retain(|m| board.p4(m.pos, us) >= Pattern4::DBlock4Plus);
+            let board = &mut self.board;
+            list.retain(|m| {
+                board.p4(m.pos, us) >= Pattern4::DBlock4Plus || forbidden_blocks && unblockable_four(board, m.pos)
+            });
         }
         if let Some(tt_move) = tte.and_then(|e| e.best_move)
             && let Some(i) = list.iter().position(|m| m.pos == tt_move)
