@@ -739,6 +739,24 @@ impl Board {
         (0..4).find(|&dir| self.pattern(pos, color, dir) == Pattern::F5)
     }
 
+    /// Under renju, whether Black has empty cells left but may play on none
+    /// of them: it must play a forbidden one, and loses.
+    pub fn black_out_of_moves(&mut self) -> bool {
+        if !self.renju {
+            return false;
+        }
+        let empty = self.p4_count_at_least(Color::Black, Pattern4::None);
+        if empty == 0 || self.p4_count(Color::Black, Pattern4::Forbidden) != empty {
+            return false;
+        }
+        let n = self.size;
+        let cells: Vec<Pos> = (0..n * n)
+            .map(|i| Pos::new(i % n, i / n))
+            .filter(|&p| self.is_empty(p))
+            .collect();
+        cells.into_iter().all(|p| self.is_forbidden(p))
+    }
+
     /// Whether Black may not play on `pos` under renju rules: an overline,
     /// two fours or two real open threes at once, unless the move makes
     /// five. Always false under other rules, for occupied cells, and where
