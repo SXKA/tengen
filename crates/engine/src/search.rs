@@ -700,7 +700,7 @@ params! {
     /// opponent cannot interrupt), as in Rapfi: 1 to detect them, 2 to also
     /// check renju four-threes as Rapfi does (Black's too, a block Black
     /// may in fact play, a three whose open four Black may not play).
-    quick_win = 1,
+    quick_win = 2,
     /// Fractional depth: 1 for late move reductions in hundredths of a ply,
     /// unrounded, so that fractions add up along a line as in Rapfi.
     lmr_frac = 0,
@@ -922,7 +922,7 @@ params! {
     /// Quiescence under renju: White also keeps fours far from its last
     /// move when Black's only block is forbidden or there is none, which
     /// win at once (0 off).
-    qsearch_forbidden_fours = 0,
+    qsearch_forbidden_fours = 1,
     /// Distraction pruning: farther than this from the opponent's last
     /// move.
     distract_opponent = 4,
