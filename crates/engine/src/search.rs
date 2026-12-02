@@ -790,7 +790,7 @@ params! {
     futility_margin = 114,
     /// Late move pruning starts after `(lmp_base + depth^(lmp_power / 100))
     /// / (2 - improving)` moves.
-    lmp_base = 5,
+    lmp_base = 3,
     /// Late move reductions: `(lmr_base + lmr_scale * ln d * ln m) / 100`.
     lmr_base = 130,
     /// See `lmr_base`.
@@ -837,7 +837,7 @@ params! {
     /// Move ordering: quiet history divided by this.
     history_div = 272,
     /// Late move pruning: exponent of the depth, in hundredths.
-    lmp_power = 138,
+    lmp_power = 130,
     /// Late move pruning: up to this depth (0 for none), the limit is
     /// `lmp_shallow_less` moves lower (at least one move), except against
     /// a threat.
