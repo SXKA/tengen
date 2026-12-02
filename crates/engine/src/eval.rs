@@ -123,6 +123,13 @@ pub struct Weights {
     /// units, as Rapfi does, and only the result read out and converted, so
     /// nothing is rounded before the end.
     pub unit: i32,
+    /// Under renju, the value of a cell where Black may not play, in
+    /// Black's totals instead of its pattern code's (which may be a strong
+    /// double three or four); `None` keeps the code's value.
+    pub forbidden_value: Option<i32>,
+    /// Under renju, whether White's move ordering ignores what Black would
+    /// build on a cell where Black may not play.
+    pub forbidden_order: bool,
 }
 
 /// What the position demands, for the move-ordering cross table.
@@ -279,6 +286,8 @@ impl Factored {
             blend: PLAIN_BLEND.to_vec(),
             readout: READOUT_KNOTS.to_vec(),
             unit: 0,
+            forbidden_value: None,
+            forbidden_order: false,
         }
     }
 }
@@ -312,6 +321,8 @@ impl Weights {
         let mut blend = None;
         let mut readout = None;
         let mut unit = None;
+        let mut forbidden_value = None;
+        let mut forbidden_order = None;
         for line in text
             .lines()
             .map(str::trim)
@@ -338,6 +349,8 @@ impl Weights {
                 "blend" => (&mut blend, PLAIN_BLEND.len()),
                 "readout" => (&mut readout, READOUT_KNOTS.len()),
                 "unit" => (&mut unit, 1),
+                "forbidden_value" => (&mut forbidden_value, 1),
+                "forbidden_order" => (&mut forbidden_order, 1),
                 _ => return Err(format!("unknown table {name}")),
             };
             if values.len() != len {
@@ -365,6 +378,8 @@ impl Weights {
                 Some(&[u]) => u,
                 _ => 0,
             },
+            forbidden_value: forbidden_value.map(|v| v[0]),
+            forbidden_order: forbidden_order.is_some_and(|v| v[0] != 0),
             pcode,
         })
     }
@@ -389,6 +404,12 @@ impl std::fmt::Display for Weights {
         }
         if self.unit != 0 {
             writeln!(f, "unit {}", self.unit)?;
+        }
+        if let Some(v) = self.forbidden_value {
+            writeln!(f, "forbidden_value {v}")?;
+        }
+        if self.forbidden_order {
+            writeln!(f, "forbidden_order 1")?;
         }
         Ok(())
     }
@@ -435,6 +456,10 @@ pub struct CellValues {
     /// With [`Weights::unit`] set: the evaluation for each raw blended
     /// value from `-RAW_LIMIT` to `RAW_LIMIT`, read out and converted.
     raw_values: Option<Box<[i32]>>,
+    /// [`Weights::forbidden_value`].
+    forbidden_value: Option<i32>,
+    /// [`Weights::forbidden_order`].
+    forbidden_order: bool,
 }
 
 impl CellValues {
@@ -469,6 +494,8 @@ impl CellValues {
                 std::array::from_fn(|i| unit(weights.readout[i]))
             }),
             raw_values: (weights.unit != 0).then(|| raw_values(weights.unit, &weights.readout)),
+            forbidden_value: weights.forbidden_value,
+            forbidden_order: weights.forbidden_order,
             cross_active: weights
                 .policy_cross
                 .chunks(Pattern4::COUNT * Pattern4::COUNT)
@@ -501,6 +528,25 @@ impl CellValues {
     #[inline]
     pub fn policy_cross(&self, context: PolicyContext, own: Pattern4, opp: Pattern4) -> i32 {
         self.policy_cross[(context as usize * Pattern4::COUNT + own as usize) * Pattern4::COUNT + opp as usize]
+    }
+
+    /// [`Weights::forbidden_value`].
+    #[inline]
+    pub fn forbidden_value(&self) -> Option<i32> {
+        self.forbidden_value
+    }
+
+    /// [`Weights::forbidden_order`].
+    #[inline]
+    pub fn forbidden_order(&self) -> bool {
+        self.forbidden_order
+    }
+
+    /// Move-ordering score of what a move builds alone, `own` the mover's
+    /// pattern code there.
+    #[inline]
+    pub fn policy_own(&self, own: PatternCode) -> i32 {
+        self.policy_own[own as usize]
     }
 
     /// Move-ordering score of a cell with the mover's code `own` and the
