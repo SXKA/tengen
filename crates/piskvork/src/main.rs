@@ -42,6 +42,9 @@ impl Input {
     }
 
     /// Wait briefly for a line and queue it. Returns the line's command word.
+    ///
+    /// Once stdin is closed it still waits out `timeout`, so the caller's
+    /// watch loop does not spin a core the search needs.
     fn peek_new(&mut self, timeout: Duration) -> Option<String> {
         match self.receiver.recv_timeout(timeout) {
             Ok(line) => {
@@ -51,7 +54,11 @@ impl Input {
                 }
                 Some(word)
             }
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(timeout);
+                None
+            }
         }
     }
 }
@@ -642,5 +649,22 @@ mod tests {
         brain.apply_info("time_left", "3000");
         let l = brain.limits(&board);
         assert!(l.hard_ms.unwrap() < 500.0 && l.soft_ms.unwrap() < 0.5 * l.hard_ms.unwrap());
+    }
+
+    #[test]
+    fn waits_for_commands_after_stdin_closed() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send("YXSTOP".to_string()).unwrap();
+        drop(sender);
+        let mut input = Input {
+            queue: VecDeque::new(),
+            receiver,
+        };
+        assert_eq!(input.peek_new(Duration::from_millis(20)).as_deref(), Some("YXSTOP"));
+        // Closed: no line, after the timeout rather than at once.
+        let start = std::time::Instant::now();
+        assert_eq!(input.peek_new(Duration::from_millis(20)), None);
+        assert!(start.elapsed() >= Duration::from_millis(20));
+        assert!(input.queue.is_empty());
     }
 }
