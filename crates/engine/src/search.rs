@@ -1228,12 +1228,18 @@ impl<'a> Worker<'a> {
             Gen::Moves { .. } => None,
         };
         if list.is_empty() {
+            // Black left only forbidden cells must still play one, and
+            // loses; a full board has no move at all.
+            let n = self.board.size();
+            let forced = (0..n * n)
+                .map(|i| Pos::new(i % n, i / n))
+                .find(|&p| self.board.is_empty(p));
             return SearchResult {
-                best_move: None,
-                value: 0,
+                best_move: forced,
+                value: if forced.is_some() { mated_in(1) } else { 0 },
                 depth: 0,
                 nodes: 0,
-                pv: Vec::new(),
+                pv: forced.into_iter().collect(),
             };
         }
         list.sort_by_key(|m| std::cmp::Reverse(m.score));
@@ -1520,6 +1526,12 @@ impl<'a> Worker<'a> {
         if board.is_full() {
             return 0;
         }
+        // Checked before any pruning: Black left only forbidden cells has
+        // lost, whatever the evaluation says.
+        if us == Color::Black && self.board.black_out_of_moves() {
+            return mated_in(ply + 1);
+        }
+        let board = &self.board;
         if ply >= MAX_PLY - 8 {
             return eval::evaluate(board);
         }
@@ -1698,10 +1710,11 @@ impl<'a> Worker<'a> {
             Gen::Moves { forced } => forced,
         };
         if list.is_empty() {
-            // Only forbidden cells are left for Black. No move can be made,
-            // which scores as a draw, like a full board (and like the root).
+            // Only forbidden cells are left for Black (a full board was
+            // scored above): it must play one and loses, as the Gomocup
+            // judge and Rapfi score it.
             self.lists[ply] = list;
-            return 0;
+            return mated_in(ply + 1);
         }
         let killers = self.killers[ply];
         let counter = self
@@ -2127,6 +2140,10 @@ impl<'a> Worker<'a> {
         if board.is_full() {
             return 0;
         }
+        if us == Color::Black && self.board.black_out_of_moves() {
+            return mated_in(ply + 1);
+        }
+        let board = &self.board;
         if ply >= MAX_PLY - 4 {
             return eval::evaluate(board);
         }
@@ -2259,6 +2276,48 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    /// How the game of `black_left_with_only_forbidden_cells_loses` went on.
+    fn moves_after_218() -> Vec<Pos> {
+        [(6, 1), (13, 13), (11, 1), (1, 6), (6, 2), (14, 7)]
+            .iter()
+            .map(|&(x, y)| Pos::new(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn black_left_with_only_forbidden_cells_loses() {
+        // A renju game against Rapfi, seven cells from full, Black to move:
+        // whatever Black plays, it is soon left only forbidden cells, which
+        // lose (a draw would need the board full).
+        let moves: Vec<Pos> = "11,5 12,5 12,7 10,4 9,4 10,6 10,7 9,6 8,6 11,7 12,8 11,6 13,6 10,9 7,6 8,7 7,8 6,7 12,9 12,10 7,5 7,7 5,7 6,6 6,4 5,3 5,5 7,3 6,8 5,8 8,4 8,3 9,3 9,9 4,5 6,3 4,3 6,5 10,10 9,8 9,7 10,8 8,10 11,10 12,11 11,9 11,8 7,9 8,9 4,6 2,5 5,2 7,4 5,4 3,4 2,6 3,6 3,5 4,4 4,9 1,4 2,4 1,3 5,1 5,0 1,2 3,10 4,2 3,3 11,12 4,10 3,9 5,9 2,10 2,9 1,8 6,11 11,11 11,13 10,12 13,9 3,11 2,2 1,1 5,13 9,12 8,12 8,11 9,11 8,14 9,13 7,10 6,9 7,2 3,2 10,2 10,3 11,2 9,2 9,1 4,13 4,11 6,0 4,0 6,14 7,13 3,13 2,13 7,11 6,10 5,14 7,14 2,11 1,10 8,1 1,11 1,9 3,12 10,13 12,13 0,12 11,4 12,4 11,3 10,5 6,12 4,12 13,1 12,2 9,14 13,11 10,14 11,14 12,12 13,12 13,5 12,6 0,5 13,14 2,8 8,5 9,5 9,0 10,1 12,1 13,2 11,0 13,4 13,3 0,4 0,6 1,14 5,10 14,5 12,3 12,0 0,10 4,8 3,8 3,7 1,5 4,1 3,1 3,0 0,11 0,13 7,0 8,0 14,9 1,0 14,10 14,11 10,0 14,4 10,11 14,3 14,2 7,12 8,2 1,13 1,12 0,3 14,6 0,7 0,1 0,8 6,13 13,8 2,0 1,7 2,7 14,8 2,14 4,14 0,0 2,3 14,1 0,14 0,2 3,14 2,12 12,14 4,7 8,13 13,10 14,14 5,6 9,10 5,11 13,7 13,0 14,12 7,1 0,9 14,0 14,13 2,1 8,8"
+            .split_whitespace()
+            .map(|m| {
+                let (x, y) = m.split_once(',').unwrap();
+                Pos::new(x.parse().unwrap(), y.parse().unwrap())
+            })
+            .collect();
+        let mut board = Board::with_rule(15, Rule::Renju);
+        for &m in &moves {
+            board.play(m);
+        }
+        assert_eq!(board.side_to_move(), Color::Black);
+        assert!(!board.is_full());
+        assert!(best(&board, 12).value <= -MATE_BOUND);
+        // Played on, Black ends with empty cells it may not play: at the
+        // root it still names one, as lost.
+        let mut found = false;
+        for &m in &moves_after_218() {
+            board.play(m);
+            if board.side_to_move() == Color::Black && board.black_out_of_moves() {
+                let result = best(&board, 4);
+                assert!(result.best_move.is_some_and(|p| board.is_empty(p)));
+                assert!(result.value <= -MATE_BOUND);
+                found = true;
+            }
+        }
+        assert!(found);
     }
 
     #[test]
