@@ -45,7 +45,16 @@ pub enum Gen {
 #[inline]
 pub fn move_score(board: &Board, pos: Pos, us: Color, values: &CellValues, context: Option<PolicyContext>) -> i32 {
     let them = us.opponent();
-    let base = values.policy(board.pcode(pos, us), board.pcode(pos, them));
+    // Taking a cell where Black may not play takes nothing from Black.
+    let forbidden = values.forbidden_order()
+        && them == Color::Black
+        && board.rule() == Rule::Renju
+        && board.p4(pos, them) == Pattern4::Forbidden;
+    let base = if forbidden {
+        values.policy_own(board.pcode(pos, us))
+    } else {
+        values.policy(board.pcode(pos, us), board.pcode(pos, them))
+    };
     match context {
         Some(context) => base + values.policy_cross(context, board.p4(pos, us), board.p4(pos, them)),
         None => base,

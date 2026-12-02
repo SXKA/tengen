@@ -1146,14 +1146,26 @@ impl Board {
         }
     }
 
+    /// Early and late value of an empty cell for color index `c`, with
+    /// code `code` and combination `p4` there: under renju, a cell where
+    /// Black may not play can take [`eval::CellValues::forbidden_value`].
+    #[inline]
+    fn cell_value(&self, c: usize, code: PatternCode, p4: Pattern4, values: &eval::CellValues) -> (i32, i32) {
+        match values.forbidden_value() {
+            Some(v) if self.renju && c == Color::Black.index() && p4 == Pattern4::Forbidden => (v, v),
+            _ => (values.value(code), values.value_late(code)),
+        }
+    }
+
     /// Remove an empty cell's contribution to the running totals.
     #[inline]
     fn detach(&mut self, pos: Pos, values: &eval::CellValues) {
         let cell = self.cells[slot(pos)];
         if cell.stone == 0 {
             for c in 0..2 {
-                self.value[c] -= values.value(cell.pcode[c]);
-                self.value_late[c] -= values.value_late(cell.pcode[c]);
+                let (early, late) = self.cell_value(c, cell.pcode[c], cell.p4[c], values);
+                self.value[c] -= early;
+                self.value_late[c] -= late;
                 self.p4_count[c][cell.p4[c] as usize] -= 1;
             }
         }
@@ -1165,8 +1177,9 @@ impl Board {
         let cell = self.cells[slot(pos)];
         if cell.stone == 0 {
             for c in 0..2 {
-                self.value[c] += values.value(cell.pcode[c]);
-                self.value_late[c] += values.value_late(cell.pcode[c]);
+                let (early, late) = self.cell_value(c, cell.pcode[c], cell.p4[c], values);
+                self.value[c] += early;
+                self.value_late[c] += late;
                 self.p4_count[c][cell.p4[c] as usize] += 1;
             }
         }
@@ -1418,8 +1431,10 @@ impl Board {
             let cell = &mut self.cells[slot(pos)];
             cell.pcode[c] = code;
             cell.p4[c] = p4;
-            self.value[c] += values.value(code) - values.value(old_code);
-            self.value_late[c] += values.value_late(code) - values.value_late(old_code);
+            let (early, late) = self.cell_value(c, code, p4, values);
+            let (old_early, old_late) = self.cell_value(c, old_code, old_p4, values);
+            self.value[c] += early - old_early;
+            self.value_late[c] += late - old_late;
             self.p4_count[c][old_p4 as usize] -= 1;
             self.p4_count[c][p4 as usize] += 1;
         }
@@ -1655,6 +1670,34 @@ pub(crate) mod tests {
             }
             self.cells[slot(pos)].stone = color.index() as u8 + 1;
         }
+    }
+
+    #[test]
+    fn forbidden_cells_keep_their_own_value_through_play_and_undo() {
+        let mut weights = eval::Weights::built_in(Rule::Renju);
+        weights.forbidden_value = Some(-30);
+        let values: &'static eval::CellValues = Box::leak(Box::new(eval::CellValues::new(&weights)));
+        let mut rng = Rng(7);
+        let mut seen = 0;
+        for _ in 0..20 {
+            let mut board = Board::with_rule(15, Rule::Renju);
+            board.values = values;
+            board.recount();
+            for _ in 0..120 {
+                let empties: Vec<Pos> = (0..225)
+                    .map(|i| Pos::new(i % 15, i / 15))
+                    .filter(|&p| board.is_empty(p))
+                    .collect();
+                board.play(empties[rng.below(empties.len())]);
+                seen += board.p4_count[0][Pattern4::Forbidden as usize];
+                if rng.below(4) == 0 {
+                    board.undo();
+                }
+            }
+            assert_consistent(&board);
+        }
+        // The games did make cells where Black may not play.
+        assert!(seen > 0);
     }
 
     #[test]

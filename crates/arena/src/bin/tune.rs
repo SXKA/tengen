@@ -94,6 +94,14 @@ fn main() {
     {
         fail("these weights are in raw units (they have a unit line); the fits need evaluation units");
     }
+    // Nor do they know cells where Black may not play under renju.
+    if matches!(
+        args.first().map(String::as_str),
+        Some("fit-local" | "fit-window" | "fit-threat")
+    ) && (weights.forbidden_value.is_some() || weights.forbidden_order)
+    {
+        fail("these weights set forbidden_value or forbidden_order, which the fits do not model");
+    }
     match args.first().map(String::as_str) {
         Some("openings") => {
             let brain = flag("--brain").unwrap_or_else(|| fail("--brain is required"));
@@ -1156,6 +1164,8 @@ fn fit(paths: &[&str], epochs: usize, per_code: bool, lambda: f64) -> Weights {
             blend: eval::PLAIN_BLEND.to_vec(),
             readout: eval::READOUT_KNOTS.to_vec(),
             unit: 0,
+            forbidden_value: None,
+            forbidden_order: false,
         };
         let valid_loss = loss(&codes, &valid, &as_params(&weights));
         eprintln!(
