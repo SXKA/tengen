@@ -822,6 +822,13 @@ params! {
     aspiration_depth = 4,
     /// A full window once the aspiration half-width exceeds this.
     aspiration_max = 1000,
+    /// Aspiration widening: 0 doubles the half-width after a fail; above
+    /// 0, Rapfi's form: three quarters of it, a quarter more per
+    /// `ASPIRATION_VALUE_STEP` of the failed value, plus this.
+    aspiration_add = 0,
+    /// Fail-highs in a row (none since a fail-low) that cost the root
+    /// search a ply, as in Rapfi (3); 0 never.
+    aspiration_fail_highs = 0,
     /// Root late move reductions: from this depth, and from this move on.
     root_lmr_depth = 3,
     /// See `root_lmr_depth`.
@@ -1009,6 +1016,19 @@ params! {
     /// Time: best-move changes decay to this many thousandths each
     /// iteration.
     time_changes_decay = 500,
+}
+
+/// Rapfi's aspiration step, 1024 of its units, in ours.
+const ASPIRATION_VALUE_STEP: Value = 1760;
+
+/// The aspiration half-width after a fail at `value`: doubled when `add`
+/// is 0, otherwise Rapfi's slower widening.
+fn widen(delta: Value, value: Value, add: Value) -> Value {
+    if add <= 0 {
+        return delta.saturating_add(delta);
+    }
+    let quarters = 3 + value.saturating_abs().min(MATE_BOUND) / ASPIRATION_VALUE_STEP;
+    (delta.saturating_mul(quarters) / 4).saturating_add(add)
 }
 
 /// A parameter in units of 1 / `scale`.
@@ -1312,8 +1332,13 @@ impl<'a> Worker<'a> {
             } else {
                 (-INFINITE, INFINITE)
             };
+            let mut fail_highs = 0;
             let v = loop {
-                let v = self.search_root(alpha, beta, search_depth);
+                let shallower = match self.p.aspiration_fail_highs {
+                    n if n > 0 => fail_highs / n,
+                    _ => 0,
+                };
+                let v = self.search_root(alpha, beta, (search_depth - shallower).max(1));
                 self.root_moves.sort_by_key(|m| std::cmp::Reverse(m.value));
                 // A full window cannot widen, whatever the value.
                 if self.stopped() || (alpha <= -INFINITE && beta >= INFINITE) {
@@ -1321,13 +1346,15 @@ impl<'a> Worker<'a> {
                 }
                 if v <= alpha {
                     beta = (alpha + beta) / 2;
-                    alpha = (v - delta).max(-INFINITE);
+                    alpha = v.saturating_sub(delta).max(-INFINITE);
+                    fail_highs = 0;
                 } else if v >= beta {
-                    beta = (v + delta).min(INFINITE);
+                    beta = v.saturating_add(delta).min(INFINITE);
+                    fail_highs += 1;
                 } else {
                     break v;
                 }
-                delta += delta;
+                delta = widen(delta, v, self.p.aspiration_add);
                 if delta > self.p.aspiration_max {
                     (alpha, beta) = (-INFINITE, INFINITE);
                 }
@@ -2376,6 +2403,25 @@ mod tests {
         let mut board = renju(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
         assert!(!board.is_forbidden(Pos::new(7, 7)));
         assert!(!unblockable_four(&mut board, Pos::new(6, 6)));
+    }
+
+    #[test]
+    fn aspiration_windows_widen_as_rapfi_does() {
+        // Doubling, the default.
+        assert_eq!(widen(18, 0, 0), 36);
+        // Rapfi: three quarters plus the step near even, to a fixed point
+        // of four steps; faster once the value is far from even.
+        assert_eq!(widen(34, 0, 14), 39);
+        let mut delta = 34;
+        for _ in 0..50 {
+            delta = widen(delta, 100, 14);
+        }
+        assert!((53..=56).contains(&delta));
+        assert_eq!(widen(40, ASPIRATION_VALUE_STEP, 14), 54);
+        assert_eq!(widen(40, -2 * ASPIRATION_VALUE_STEP, 14), 64);
+        // No overflow at the extremes.
+        assert!(widen(Value::MAX, -MATE, 14) >= Value::MAX / 4);
+        assert_eq!(widen(Value::MAX, 0, 0), Value::MAX);
     }
 
     #[test]
