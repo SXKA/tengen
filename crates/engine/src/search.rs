@@ -1011,6 +1011,16 @@ params! {
     time_changes_decay = 500,
 }
 
+/// A history entry `h` moved by `bonus` under gravity: the closer it is to
+/// `max` in the bonus's direction, the less it moves, so it stays within
+/// `max` either way. The bonus is clamped to `max` (at least 1) and the
+/// product taken wide, so extreme parameters neither overflow nor run away.
+fn gravity(h: i32, bonus: i32, max: i32) -> i32 {
+    let max = i64::from(max.max(1));
+    let (h, bonus) = (i64::from(h), i64::from(bonus).clamp(-max, max));
+    (h + bonus - h * bonus.abs() / max) as i32
+}
+
 /// A parameter in units of 1 / `scale`.
 #[inline]
 fn scaled(value: i32, scale: f64) -> f64 {
@@ -1499,15 +1509,13 @@ impl<'a> Worker<'a> {
     }
 
     fn history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
-        let max = self.p.history_max.max(1);
         let h = &mut self.history[color][pos.index()];
-        *h += bonus - *h * bonus.abs() / max;
+        *h = gravity(*h, bonus, self.p.history_max);
     }
 
     fn attack_history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
-        let max = self.p.history_max.max(1);
         let h = &mut self.attack_history[color][pos.index()];
-        *h += bonus - *h * bonus.abs() / max;
+        *h = gravity(*h, bonus, self.p.history_max);
     }
 
     /// `fdepth` is the depth left in hundredths of a ply, so that reductions
@@ -2376,6 +2384,24 @@ mod tests {
         let mut board = renju(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
         assert!(!board.is_forbidden(Pos::new(7, 7)));
         assert!(!unblockable_four(&mut board, Pos::new(6, 6)));
+    }
+
+    #[test]
+    fn history_gravity_stays_within_its_maximum() {
+        // As before for ordinary values.
+        let old = |h: i32, b: i32, max: i32| h + b - h * b.abs() / max;
+        for (h, b) in [(0, 300), (5000, -1200), (-16000, 13959), (16899, 13959)] {
+            assert_eq!(gravity(h, b, 16899), old(h, b, 16899));
+        }
+        // A bonus beyond the maximum, or a maximum of 0, used to run away
+        // and overflow.
+        for (bonus, max) in [(13959, 0), (100_000, 1000), (-2_000_000_000, 2_000_000_000)] {
+            let mut h = 0;
+            for i in 0..100 {
+                h = gravity(h, if i % 3 == 0 { -bonus } else { bonus }, max);
+                assert!(h.abs() <= max.max(1), "{bonus} {max}: {h}");
+            }
+        }
     }
 
     #[test]
