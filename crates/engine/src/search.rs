@@ -1228,12 +1228,18 @@ impl<'a> Worker<'a> {
             Gen::Moves { .. } => None,
         };
         if list.is_empty() {
+            // Black left only forbidden cells must still play one, and
+            // loses; a full board has no move at all.
+            let n = self.board.size();
+            let forced = (0..n * n)
+                .map(|i| Pos::new(i % n, i / n))
+                .find(|&p| self.board.is_empty(p));
             return SearchResult {
-                best_move: None,
-                value: 0,
+                best_move: forced,
+                value: if forced.is_some() { mated_in(1) } else { 0 },
                 depth: 0,
                 nodes: 0,
-                pv: Vec::new(),
+                pv: forced.into_iter().collect(),
             };
         }
         list.sort_by_key(|m| std::cmp::Reverse(m.score));
@@ -1520,6 +1526,12 @@ impl<'a> Worker<'a> {
         if board.is_full() {
             return 0;
         }
+        // Checked before any pruning: Black left only forbidden cells has
+        // lost, whatever the evaluation says.
+        if us == Color::Black && self.board.black_out_of_moves() {
+            return mated_in(ply + 1);
+        }
+        let board = &self.board;
         if ply >= MAX_PLY - 8 {
             return eval::evaluate(board);
         }
@@ -2128,6 +2140,10 @@ impl<'a> Worker<'a> {
         if board.is_full() {
             return 0;
         }
+        if us == Color::Black && self.board.black_out_of_moves() {
+            return mated_in(ply + 1);
+        }
+        let board = &self.board;
         if ply >= MAX_PLY - 4 {
             return eval::evaluate(board);
         }
@@ -2262,6 +2278,14 @@ mod tests {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
     }
 
+    /// How the game of `black_left_with_only_forbidden_cells_loses` went on.
+    fn moves_after_218() -> Vec<Pos> {
+        [(6, 1), (13, 13), (11, 1), (1, 6), (6, 2), (14, 7)]
+            .iter()
+            .map(|&(x, y)| Pos::new(x, y))
+            .collect()
+    }
+
     #[test]
     fn black_left_with_only_forbidden_cells_loses() {
         // A renju game against Rapfi, seven cells from full, Black to move:
@@ -2281,6 +2305,19 @@ mod tests {
         assert_eq!(board.side_to_move(), Color::Black);
         assert!(!board.is_full());
         assert!(best(&board, 12).value <= -MATE_BOUND);
+        // Played on, Black ends with empty cells it may not play: at the
+        // root it still names one, as lost.
+        let mut found = false;
+        for &m in &moves_after_218() {
+            board.play(m);
+            if board.side_to_move() == Color::Black && board.black_out_of_moves() {
+                let result = best(&board, 4);
+                assert!(result.best_move.is_some_and(|p| board.is_empty(p)));
+                assert!(result.value <= -MATE_BOUND);
+                found = true;
+            }
+        }
+        assert!(found);
     }
 
     #[test]
