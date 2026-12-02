@@ -69,6 +69,20 @@ fn near_last(pos: Pos, last: Pos, square: i32, line: i32) -> bool {
     d <= square || (d <= line && (dx == 0 || dy == 0 || dx == dy))
 }
 
+/// Under renju, whether White's four at `pos` cannot be blocked: it is open,
+/// or Black's only block is a cell where Black may not play.
+fn unblockable_four(board: &mut Board, pos: Pos) -> bool {
+    if board.p4(pos, Color::White) == Pattern4::BFlex4 {
+        return true;
+    }
+    board.play(pos);
+    let wins = board
+        .five_point(Color::White)
+        .is_some_and(|block| board.is_forbidden(block));
+    board.undo();
+    wins
+}
+
 /// After `pos` was played: whether it is farther than `reach` from the
 /// opponent's last stone and from the mover's previous one (Rapfi's useless
 /// defence).
@@ -683,8 +697,10 @@ params! {
     /// See `probcut_depth`.
     probcut_moves = 3,
     /// Static wins in five plies (a four-three or a double open three the
-    /// opponent cannot interrupt), as in Rapfi: 1 to detect them.
-    quick_win = 1,
+    /// opponent cannot interrupt), as in Rapfi: 1 to detect them, 2 to also
+    /// check renju four-threes as Rapfi does (Black's too, a block Black
+    /// may in fact play, a three whose open four Black may not play).
+    quick_win = 2,
     /// Fractional depth: 1 for late move reductions in hundredths of a ply,
     /// unrounded, so that fractions add up along a line as in Rapfi.
     lmr_frac = 0,
@@ -903,6 +919,10 @@ params! {
     qsearch_near_square = 2,
     /// ...or this many along a line.
     qsearch_near_line = 4,
+    /// Quiescence under renju: White also keeps fours far from its last
+    /// move when Black's only block is forbidden or there is none, which
+    /// win at once (0 off).
+    qsearch_forbidden_fours = 1,
     /// Distraction pruning: farther than this from the opponent's last
     /// move.
     distract_opponent = 4,
@@ -2079,7 +2099,9 @@ impl<'a> Worker<'a> {
     /// may be forbidden.
     fn wins_in_five(&mut self, us: Color, them: Color) -> bool {
         let board = &self.board;
-        if board.rule() == Rule::Renju && us == Color::Black {
+        let renju = board.rule() == Rule::Renju;
+        let rapfi = self.p.quick_win >= 2;
+        if renju && us == Color::Black && !rapfi {
             return false;
         }
         let block_fours = board.p4_count(them, Pattern4::CBlock4Flex3)
@@ -2093,7 +2115,8 @@ impl<'a> Worker<'a> {
         if four_threes == 0 {
             return false;
         }
-        if block_fours == 0 {
+        // Black's four-three must be checked: its three may not open.
+        if block_fours == 0 && !(rapfi && renju && us == Color::Black) {
             return true;
         }
         let mut cells = [Pos::NONE; 8];
@@ -2109,10 +2132,17 @@ impl<'a> Worker<'a> {
         }
         cells[..n].iter().any(|&pos| {
             self.board.play(pos);
-            let wins = self
-                .board
-                .five_point(us)
-                .is_some_and(|block| self.board.p4(block, them) < Pattern4::EBlock4);
+            let wins = self.board.five_point(us).is_some_and(|block| {
+                let p4 = self.board.p4(block, them);
+                if !(rapfi && renju) {
+                    return p4 < Pattern4::EBlock4;
+                }
+                // Black blocks with a four, or on a cell that only looks
+                // forbidden; and the three must have an open four left.
+                let defended = p4 >= Pattern4::EBlock4
+                    || them == Color::Black && p4 == Pattern4::Forbidden && !self.board.is_forbidden(block);
+                !defended && self.board.p4_count(us, Pattern4::BFlex4) > 0
+            });
             self.board.undo();
             wins
         })
@@ -2198,17 +2228,22 @@ impl<'a> Worker<'a> {
         movegen::generate_fours(&mut self.board, &mut list);
         // Rapfi's quiescent VCF only continues next to the attacker's own
         // last move: within two cells, or four along a line.
+        let forbidden_blocks =
+            self.p.qsearch_forbidden_fours != 0 && us == Color::White && self.board.rule() == Rule::Renju;
         if let Some(last) = self.board.stone_of(us, 0) {
             let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
-            list.retain(|m| near_last(m.pos, last, square, line));
+            let board = &mut self.board;
+            list.retain(|m| near_last(m.pos, last, square, line) || forbidden_blocks && unblockable_four(board, m.pos));
         }
         // After two fours, plain fours only follow two fours that each made
         // more than a four; otherwise a four must come with more.
         if qply >= self.p.qsearch_plain_fours.max(4) as usize
             && (self.q_p4[ply - 2] < Pattern4::DBlock4Plus || self.q_p4[ply - 4] < Pattern4::DBlock4Plus)
         {
-            let board = &self.board;
-            list.retain(|m| board.p4(m.pos, us) >= Pattern4::DBlock4Plus);
+            let board = &mut self.board;
+            list.retain(|m| {
+                board.p4(m.pos, us) >= Pattern4::DBlock4Plus || forbidden_blocks && unblockable_four(board, m.pos)
+            });
         }
         if let Some(tt_move) = tte.and_then(|e| e.best_move)
             && let Some(i) = list.iter().position(|m| m.pos == tt_move)
@@ -2318,6 +2353,29 @@ mod tests {
             }
         }
         assert!(found);
+    }
+
+    #[test]
+    fn a_four_blocked_only_on_a_forbidden_cell_cannot_be_blocked() {
+        // Black's (7, 7) would make two open threes, so Black may not play
+        // there; White's (6, 6) makes a four whose only block is (7, 7).
+        let renju = |black: &[(usize, usize)], white: &[(usize, usize)]| {
+            let mut board = Board::with_rule(15, Rule::Renju);
+            for (b, w) in black.iter().zip(white) {
+                board.play(Pos::new(b.0, b.1));
+                board.play(Pos::new(w.0, w.1));
+            }
+            board.play(Pos::new(black[black.len() - 1].0, black[black.len() - 1].1));
+            board
+        };
+        let white = [(3, 3), (4, 4), (5, 5), (14, 14)];
+        let mut board = renju(&[(7, 5), (7, 6), (5, 7), (6, 7), (2, 2)], &white);
+        assert!(board.is_forbidden(Pos::new(7, 7)));
+        assert!(unblockable_four(&mut board, Pos::new(6, 6)));
+        // Without Black's horizontal two, (7, 7) is an ordinary block.
+        let mut board = renju(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
+        assert!(!board.is_forbidden(Pos::new(7, 7)));
+        assert!(!unblockable_four(&mut board, Pos::new(6, 6)));
     }
 
     #[test]
