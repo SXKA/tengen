@@ -17,7 +17,7 @@ futility_base      118     0    400    15     0.02
 futility_margin    114    30    300    10     0.02
 futility_score_cap 422   100   1200    50     0.02
 futility_score_div   4     1     12     0.7   0.02
-lmp_base             5     0     12     1     0.02
-lmp_power          138    80    200     8     0.02
+lmp_base             3     0     12     1     0.02
+lmp_power          130    80    200     8     0.02
 fail_high_margin    19     0     80     4     0.02
 distract_depth       4     0      8     0.7   0.02
