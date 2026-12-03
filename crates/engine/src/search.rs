@@ -528,6 +528,40 @@ fn reductions_frac(rule: Rule) -> &'static [[i32; 64]; 64] {
     })
 }
 
+/// What Rapfi's late move reduction weighs about a move
+/// ([`Params::lmr_rapfi`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct RapfiLateMove {
+    depth: i32,
+    move_count: i32,
+    /// On the PV: this node's window and the root's.
+    pv: Option<(Value, Value)>,
+    improving: bool,
+    /// The node's [complexity](Worker::search): the log of its patterns.
+    complexity: f64,
+    /// Makes no pattern for either side.
+    trivial: bool,
+    /// Makes two twos or better, or stops an open three or better.
+    important: bool,
+    /// Far from our previous stone and the opponent's last.
+    distract: bool,
+    tt_pv: bool,
+    /// At an odd ply, the best so far already beats the root's alpha.
+    no_alpha: bool,
+    /// At a cut node, and not a quiet killer outside a threat.
+    cut: bool,
+    /// Against a threat, blocks no four of the opponent.
+    useless: bool,
+    /// Far from the opponent's last stone, from our previous one.
+    far: (bool, bool),
+    /// Continues the attack of our move two plies back.
+    continuous: bool,
+    /// The history statistic, less `lmr_stat_bias`.
+    stat: i32,
+    /// Deeper than 5.3 plies.
+    deep: bool,
+}
+
 /// What late move reduction weighs about a move searched after the first.
 #[derive(Clone, Copy, Debug, Default)]
 struct LateMove {
@@ -574,6 +608,37 @@ impl Params {
         };
         // Down to one ply (none left if the move is already at one).
         r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0))
+    }
+
+    /// Rapfi's late move reduction of `m` in hundredths of a ply
+    /// ([`Params::lmr_rapfi`]), before the clamp to the move's depth; below
+    /// zero it searches deeper.
+    fn rapfi_lmr(&self, m: &RapfiLateMove) -> i32 {
+        let factor = f64::from(self.lmr_rapfi_factor) / 100.0;
+        let lut = |i: i32| if i <= 0 { 0.0 } else { factor * f64::from(i).ln() };
+        let mut r = lut(m.depth.min(255)) * lut(m.move_count);
+        match m.pv {
+            Some((delta, root_delta)) => r = (r - f64::from(delta) / f64::from(root_delta.max(1))).max(0.0),
+            None => r += f64::from(u8::from(!m.improving && r > 1.0)),
+        }
+        // Complexity: more for quiet moves, most when far from both sides.
+        r += m.complexity
+            * match (m.trivial, m.distract, m.important) {
+                (true, true, _) => 0.0920,
+                (true, false, _) => 0.0333,
+                (false, _, false) => 0.0250,
+                (false, _, true) => 0.0053,
+            };
+        let mut r = (r * 100.0) as i32;
+        r -= i32::from(m.tt_pv) * self.lmr_rapfi_tt_pv;
+        r += i32::from(m.no_alpha) * self.lmr_rapfi_no_alpha;
+        r += i32::from(m.cut) * self.lmr_rapfi_cut;
+        if m.useless {
+            r += i32::from(m.far.0) * 207 + i32::from(m.far.1) * 93;
+        }
+        r -= i32::from(m.continuous) * 41;
+        let divisor = (self.lmr_history + i32::from(m.deep) * self.lmr_history_deep).max(1);
+        r - (i64::from(m.stat) * 100 / i64::from(divisor)) as i32
     }
 
     /// The depth to search again a move whose reduced search by `r` beat
@@ -739,6 +804,35 @@ params! {
     /// The re-search is a ply shallower if the reduced search beat the best
     /// value by less than this per ply of depth (0: never; Rapfi: 2).
     lmr_shallower = 2,
+    /// Rapfi's late move reduction as a whole (1) instead of Tengen's (0):
+    /// `factor^2 ln(depth) ln(moves)` with no constant, less on the PV by the
+    /// window over the root's, a ply more off the PV when not improving,
+    /// adjustments in hundredths, a complexity term and the history
+    /// statistic over `lmr_history` (plus `lmr_history_deep` deeper than
+    /// 5.3 plies); every move after the first from depth 2, fours included,
+    /// and down to a ply deeper than unreduced.
+    lmr_rapfi = 0,
+    /// [`Params::lmr_rapfi`]: the table's factor in hundredths (Rapfi:
+    /// freestyle 95, standard 78, renju 83).
+    lmr_rapfi_factor = 95,
+    /// [`Params::lmr_rapfi`]: less on (or once on) the PV, hundredths (98).
+    lmr_rapfi_tt_pv = 98,
+    /// [`Params::lmr_rapfi`]: more at odd plies whose best already beats the
+    /// root's alpha, hundredths (91).
+    lmr_rapfi_no_alpha = 91,
+    /// [`Params::lmr_rapfi`]: more at cut nodes, but for a quiet killer,
+    /// hundredths (180).
+    lmr_rapfi_cut = 180,
+    /// [`Params::lmr_rapfi`]: added to `lmr_history` deeper than 5.3 plies.
+    lmr_history_deep = 0,
+    /// A node facing a threat takes the parent's evaluation negated, so the
+    /// node two plies later compares with it (Rapfi; 1), rather than
+    /// counting as improving whatever its evaluation (0).
+    threat_eval = 0,
+    /// Rapfi's internal iterative reduction (1): on the PV only, 0.45 ply
+    /// without a table move, and with one 0.19 of the plies the table entry
+    /// is short of, up to 3.6; none at cut nodes. 0: Tengen's.
+    iir_rapfi = 0,
     /// Fractional depth: the extension of a single reply, in hundredths
     /// (Rapfi 110).
     ext_single = 100,
@@ -1164,6 +1258,11 @@ struct Worker<'a> {
     /// Double extensions taken on the path to each ply.
     double_ext: Vec<i32>,
     evals: Vec<Value>,
+    /// The root's alpha this iteration, raised as the root's is (Rapfi's
+    /// rootAlpha).
+    root_alpha: Value,
+    /// The root's window this iteration (Rapfi's rootDelta).
+    root_delta: Value,
     /// The search parameters, copied for quick access.
     p: Params,
     pv: Vec<Vec<Pos>>,
@@ -1194,6 +1293,8 @@ impl<'a> Worker<'a> {
             double_ext: vec![0; plies],
             p,
             evals: vec![0; plies],
+            root_alpha: -INFINITE,
+            root_delta: 2 * INFINITE,
             pv: (0..plies).map(|_| Vec::with_capacity(32)).collect(),
             lists: (0..plies).map(|_| Vec::with_capacity(128)).collect(),
             root_moves: Vec::new(),
@@ -1434,6 +1535,8 @@ impl<'a> Worker<'a> {
 
     fn search_root(&mut self, mut alpha: Value, beta: Value, depth: i32) -> Value {
         let mut best = -INFINITE;
+        self.root_alpha = alpha;
+        self.root_delta = beta - alpha;
         for i in 0..self.root_moves.len() {
             let pos = self.root_moves[i].pos;
             let us = self.board.side_to_move();
@@ -1483,6 +1586,7 @@ impl<'a> Worker<'a> {
             }
             if v > alpha {
                 alpha = v;
+                self.root_alpha = alpha;
                 if v >= beta {
                     break;
                 }
@@ -1640,7 +1744,16 @@ impl<'a> Worker<'a> {
         } else {
             tte.map(|e| e.eval).unwrap_or_else(|| eval::evaluate(board))
         };
-        self.evals[ply] = static_eval;
+        // Kept for the table and the null move when tt_eval changes it.
+        let raw_eval = static_eval;
+        self.evals[ply] = if in_threat && self.p.threat_eval != 0 {
+            match ply.checked_sub(1).map(|p| self.evals[p]) {
+                Some(parent) if parent.abs() < INFINITE => -parent,
+                _ => 0,
+            }
+        } else {
+            static_eval
+        };
         let improving = !in_threat && ply >= 2 && static_eval > self.evals[ply - 2];
 
         // Rapfi's better estimate: the table value when its bound says the
@@ -1678,7 +1791,7 @@ impl<'a> Worker<'a> {
             let margin = (p.nmp_margin_base - p.nmp_margin_slope * depth).max(p.nmp_margin_min);
             if depth >= p.nmp_depth
                 && beta.abs() < MATE_BOUND
-                && static_eval >= beta + margin
+                && raw_eval >= beta + margin
                 && self.board.stone_of(them, 0).is_some()
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
@@ -1720,13 +1833,29 @@ impl<'a> Worker<'a> {
         }
 
         // Internal iterative reduction: no move to try first, search less.
-        let iir_depth = if (PV || cut_node) && depth >= self.p.iir_depth && tt_move.is_none() {
-            (depth - self.p.iir_reduction).max(1)
+        let (mut fdepth, mut depth) = if self.p.iir_rapfi != 0 {
+            // Rapfi's: on the PV only, fractional, and also when the table
+            // move comes from a much shallower search.
+            let cut = match tte {
+                _ if !PV => 0,
+                Some(e) if tt_move.is_some() => {
+                    if depth > 1 {
+                        ((fdepth - e.depth * PLY) * 19 / 100).clamp(0, 360)
+                    } else {
+                        0
+                    }
+                }
+                _ => 45,
+            };
+            (fdepth - cut, ((fdepth - cut) / PLY).max(1))
         } else {
-            depth
+            let iir_depth = if (PV || cut_node) && depth >= self.p.iir_depth && tt_move.is_none() {
+                (depth - self.p.iir_reduction).max(1)
+            } else {
+                depth
+            };
+            (fdepth - (depth - iir_depth) * PLY, iir_depth)
         };
-        let mut fdepth = fdepth - (depth - iir_depth) * PLY;
-        let mut depth = iir_depth;
 
         let mut list = std::mem::take(&mut self.lists[ply]);
         let kind = movegen::generate(&mut self.board, &mut list);
@@ -1803,6 +1932,27 @@ impl<'a> Worker<'a> {
         };
         let distract_opponent = self.p.distract_opponent;
         let likely_fail_high = !PV && cut_node && !in_threat && static_eval >= beta + self.p.fail_high_margin * depth;
+        // Rapfi's complexity: the log of both sides' twos-to-fours count.
+        let complexity = if self.p.lmr_rapfi != 0 {
+            const COMPLEX: [Pattern4; 9] = [
+                Pattern4::LFlex2,
+                Pattern4::KBlock3,
+                Pattern4::JFlex2x2,
+                Pattern4::IBlock3Plus,
+                Pattern4::HFlex3,
+                Pattern4::GFlex3Plus,
+                Pattern4::FFlex3x2,
+                Pattern4::EBlock4,
+                Pattern4::DBlock4Plus,
+            ];
+            let count: i32 = COMPLEX
+                .iter()
+                .map(|&p| self.board.p4_count(us, p) as i32 + self.board.p4_count(them, p) as i32)
+                .sum();
+            f64::from(1 + count).ln()
+        } else {
+            0.0
+        };
 
         for (index, m) in list.iter().enumerate() {
             let move_count = index as i32 + 1;
@@ -1950,6 +2100,7 @@ impl<'a> Worker<'a> {
             let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY;
 
             self.move_p4[ply] = self.board.p4(pos, us);
+            let them_p4 = self.board.p4(pos, them);
             self.shared.tt.prefetch(self.board.hash_after(pos));
             self.board.play(pos);
             let mut v;
@@ -1961,7 +2112,50 @@ impl<'a> Worker<'a> {
                 };
             } else {
                 let mut r = 0;
-                if depth >= self.p.lmr_depth && !four {
+                if self.p.lmr_rapfi != 0 {
+                    if depth >= 2 && opp_fives == 0 {
+                        let us_p4 = self.move_p4[ply];
+                        let distance = |s: Option<Pos>| s.map_or(-1, |m| chebyshev(pos, m));
+                        // Played already: our previous stone is one back.
+                        let (dist_opp, dist_own) = (
+                            distance(self.board.stone_of(them, 0)),
+                            distance(self.board.stone_of(us, 1)),
+                        );
+                        let killer = self.killers[ply].contains(&pos);
+                        let stat = self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
+                            + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024
+                            - self.p.lmr_stat_bias;
+                        r = self
+                            .p
+                            .rapfi_lmr(&RapfiLateMove {
+                                depth,
+                                move_count,
+                                pv: PV.then_some((beta - alpha, self.root_delta)),
+                                improving,
+                                complexity,
+                                trivial: us_p4 == Pattern4::None && them_p4 == Pattern4::None,
+                                important: us_p4 >= Pattern4::JFlex2x2
+                                    || them_p4 >= Pattern4::HFlex3
+                                    || (self.board.rule() == Rule::Renju
+                                        && (if us == Color::Black { us_p4 } else { them_p4 }) == Pattern4::Forbidden),
+                                distract: dist_own > if self.board.rule() == Rule::Renju { 5 } else { 4 }
+                                    && dist_opp > 4,
+                                tt_pv,
+                                no_alpha: ply % 2 == 1 && best >= -self.root_alpha,
+                                cut: cut_node && !(!in_threat && killer && us_p4 < Pattern4::HFlex3),
+                                useless: in_threat && them_p4 < Pattern4::EBlock4,
+                                far: (dist_opp > 4, dist_own > 4),
+                                continuous: !in_threat
+                                    && ply >= 2
+                                    && self.move_p4[ply - 2] >= Pattern4::HFlex3
+                                    && (us_p4 >= Pattern4::HFlex3 || dist_own <= 4 && us_p4 >= Pattern4::JFlex2x2),
+                                stat,
+                                deep: fdepth > 530,
+                            })
+                            .min(new_fdepth - PLY)
+                            .max(-PLY);
+                    }
+                } else if depth >= self.p.lmr_depth && !four {
                     let (d, m) = (depth.min(63) as usize, (move_count as usize).min(63));
                     let killer = self.p.lmr_killer_cut != 0
                         && !in_threat
@@ -2093,7 +2287,7 @@ impl<'a> Worker<'a> {
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: if in_threat { 0 } else { static_eval },
+                eval: if in_threat { 0 } else { raw_eval },
                 depth,
                 bound,
                 is_pv: tt_pv,
