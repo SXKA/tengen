@@ -1230,6 +1230,9 @@ impl<'a> Worker<'a> {
 
     /// Iterative deepening at the root.
     fn think(&mut self, on_info: &mut dyn FnMut(&Info)) -> SearchResult {
+        // The root's evaluation, which nodes two plies down compare with to
+        // tell whether they improve (Rapfi evaluates the root too).
+        self.evals[0] = eval::evaluate(&self.board);
         let mut list = Vec::new();
         let forced_loss = match movegen::generate(&mut self.board, &mut list) {
             Gen::Win(pos) => {
@@ -2415,6 +2418,39 @@ mod tests {
             (defaults.lmp_base, defaults.lmp_power)
         );
         assert_ne!(renju.rfp_margin, defaults.rfp_margin);
+    }
+
+    /// Run `f` on a worker searching `board` to depth 1.
+    fn with_worker<R>(board: Board, f: impl FnOnce(&mut Worker) -> R) -> R {
+        let engine = Engine::new(16);
+        let shared = Shared {
+            tt: Arc::clone(&engine.tt),
+            stop: Arc::clone(&engine.stop),
+            nodes: AtomicU64::new(0),
+            clock: engine.clock,
+            start: (engine.clock)(),
+            limits: Limits::depth(1),
+            prev_time: (engine.time_reduction, engine.last_value),
+            next_time: AtomicU64::new(1f64.to_bits()),
+        };
+        f(&mut Worker::new(&shared, 0, board))
+    }
+
+    #[test]
+    fn the_root_evaluation_is_kept_for_improving() {
+        // Nodes two plies down compare with the root's evaluation, which
+        // was never written (so always 0).
+        let mut board = Board::new(15);
+        for (x, y) in [(7, 7), (8, 8), (7, 8), (9, 9), (7, 6)] {
+            board.play(Pos::new(x, y));
+        }
+        let expected = eval::evaluate(&board);
+        assert_ne!(expected, 0);
+        let root = with_worker(board, |w| {
+            w.think(&mut |_| {});
+            w.evals[0]
+        });
+        assert_eq!(root, expected);
     }
 
     #[test]
