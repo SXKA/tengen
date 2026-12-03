@@ -790,7 +790,7 @@ params! {
     futility_margin = 114,
     /// Late move pruning starts after `(lmp_base + depth^(lmp_power / 100))
     /// / (2 - improving)` moves.
-    lmp_base = 5,
+    lmp_base = 3,
     /// Late move reductions: `(lmr_base + lmr_scale * ln d * ln m) / 100`.
     lmr_base = 130,
     /// See `lmr_base`.
@@ -837,7 +837,7 @@ params! {
     /// Move ordering: quiet history divided by this.
     history_div = 272,
     /// Late move pruning: exponent of the depth, in hundredths.
-    lmp_power = 138,
+    lmp_power = 130,
     /// Late move pruning: up to this depth (0 for none), the limit is
     /// `lmp_shallow_less` moves lower (at least one move), except against
     /// a threat.
@@ -2590,6 +2590,20 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         assert_eq!(p.futility_margin(2, -101), 120 + 180 - 25);
         let no_div = Params::parse("futility_base=0,futility_margin=0,futility_score_div=0").unwrap();
         assert_eq!(no_div.futility_margin(2, 7), 7);
+    }
+
+    #[test]
+    fn default_late_move_pruning_limit_is_rapfis_table() {
+        // Rapfi's FutilityMC: 3 + depth^1.30, rounded down, halved when not
+        // improving (search/ab/parameter.h). Tengen prunes past the limit,
+        // Rapfi from it on, so Tengen searches one move more.
+        let p = Params::default();
+        assert_eq!((p.lmp_base, p.lmp_power, p.lmp_shallow_depth), (3, 130, 0));
+        for depth in 1..30 {
+            let table = 3 + (depth as f64).powf(1.30) as i32;
+            assert_eq!(p.lmp_limit(depth, true, false), table, "depth {depth}");
+            assert_eq!(p.lmp_limit(depth, false, false), table / 2, "depth {depth}");
+        }
     }
 
     #[test]
