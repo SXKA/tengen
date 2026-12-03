@@ -696,6 +696,10 @@ params! {
     probcut_reduction = 4,
     /// See `probcut_depth`.
     probcut_moves = 3,
+    /// Renju: White's four whose only block is forbidden to Black wins at
+    /// once; 1 scores White to move with one as a win, 2 also treats Black
+    /// to move as under threat (0 off).
+    renju_forbidden_four = 2,
     /// Static wins in five plies (a four-three or a double open three the
     /// opponent cannot interrupt), as in Rapfi: 1 to detect them, 2 to also
     /// check renju four-threes as Rapfi does (Black's too, a block Black
@@ -1623,7 +1627,17 @@ impl<'a> Worker<'a> {
             }
         }
 
-        let in_threat = opp_fives > 0 || board.p4_count(them, Pattern4::BFlex4) > 0;
+        let mut in_threat = opp_fives > 0 || board.p4_count(them, Pattern4::BFlex4) > 0;
+        if self.p.renju_forbidden_four != 0 && opp_fives == 0 && board.rule() == Rule::Renju {
+            if us == Color::White {
+                if self.white_forbidden_four() {
+                    return mate_in(ply + 3);
+                }
+            } else if self.p.renju_forbidden_four >= 2 && !in_threat && self.white_forbidden_four() {
+                in_threat = true;
+            }
+        }
+        let board = &self.board;
         if opp_fives == 0
             && board.p4_count(us, Pattern4::BFlex4) > 0
             && board.p4_count_at_least(them, Pattern4::EBlock4) == 0
@@ -2109,6 +2123,62 @@ impl<'a> Worker<'a> {
     /// point to interrupt it, or a four-three whose forced block makes no
     /// four. Black's in Renju are left to the search, where a follow-up four
     /// may be forbidden.
+    /// Under renju, whether White has a four to make whose only block is a
+    /// cell where Black may not play: White then wins in three plies, as
+    /// Black has no five (callers check). Only fours with a cell marked
+    /// forbidden for Black within reach on some line are tried; a White
+    /// stone can unmark one but never mark one.
+    fn white_forbidden_four(&mut self) -> bool {
+        let board = &self.board;
+        let white = Color::White;
+        if board.rule() != Rule::Renju
+            || board.p4_count(Color::Black, Pattern4::Forbidden) == 0
+            || board.p4_count_at_least(white, Pattern4::EBlock4) == board.p4_count_at_least(white, Pattern4::BFlex4)
+        {
+            return false;
+        }
+        let mut cells = [Pos::NONE; 16];
+        let mut n = 0;
+        for pos in board.candidates() {
+            let p4 = board.p4(pos, white);
+            if p4 < Pattern4::EBlock4 || p4 >= Pattern4::BFlex4 || n == cells.len() {
+                continue;
+            }
+            let near_forbidden = (0..4).any(|dir| {
+                (-4..=4isize).any(|k| {
+                    k != 0
+                        && board
+                            .step(pos, dir, k)
+                            .is_some_and(|q| board.is_empty(q) && board.p4(q, Color::Black) == Pattern4::Forbidden)
+                })
+            });
+            if near_forbidden {
+                cells[n] = pos;
+                n += 1;
+            }
+        }
+        let passed = self.board.side_to_move() != white;
+        if passed {
+            self.board.pass();
+        }
+        let mut found = false;
+        for &pos in &cells[..n] {
+            self.board.play(pos);
+            found = self.board.p4_count(white, Pattern4::AFive) == 1
+                && self.board.five_point(white).is_some_and(|block| {
+                    self.board.p4(block, Color::Black) == Pattern4::Forbidden && self.board.is_forbidden(block)
+                });
+            self.board.undo();
+            if found {
+                break;
+            }
+        }
+        if passed {
+            self.board.undo_pass();
+        }
+        found
+    }
+
     fn wins_in_five(&mut self, us: Color, them: Color) -> bool {
         let board = &self.board;
         let renju = board.rule() == Rule::Renju;
@@ -2203,6 +2273,10 @@ impl<'a> Worker<'a> {
             return v;
         }
 
+        if self.p.renju_forbidden_four != 0 && us == Color::White && self.white_forbidden_four() {
+            return mate_in(ply + 3);
+        }
+        let board = &self.board;
         let stand = eval::evaluate(board);
         if stand >= beta {
             return stand;
@@ -2367,27 +2441,71 @@ mod tests {
         assert!(found);
     }
 
+    /// Black's stones then White's, alternately, then Black's last stone:
+    /// White to move.
+    fn renju_position(black: &[(usize, usize)], white: &[(usize, usize)]) -> Board {
+        let mut board = Board::with_rule(15, Rule::Renju);
+        for (b, w) in black.iter().zip(white) {
+            board.play(Pos::new(b.0, b.1));
+            board.play(Pos::new(w.0, w.1));
+        }
+        let last = black[black.len() - 1];
+        board.play(Pos::new(last.0, last.1));
+        board
+    }
+
     #[test]
     fn a_four_blocked_only_on_a_forbidden_cell_cannot_be_blocked() {
         // Black's (7, 7) would make two open threes, so Black may not play
         // there; White's (6, 6) makes a four whose only block is (7, 7).
-        let renju = |black: &[(usize, usize)], white: &[(usize, usize)]| {
-            let mut board = Board::with_rule(15, Rule::Renju);
-            for (b, w) in black.iter().zip(white) {
-                board.play(Pos::new(b.0, b.1));
-                board.play(Pos::new(w.0, w.1));
-            }
-            board.play(Pos::new(black[black.len() - 1].0, black[black.len() - 1].1));
-            board
-        };
         let white = [(3, 3), (4, 4), (5, 5), (14, 14)];
-        let mut board = renju(&[(7, 5), (7, 6), (5, 7), (6, 7), (2, 2)], &white);
+        let mut board = renju_position(&[(7, 5), (7, 6), (5, 7), (6, 7), (2, 2)], &white);
         assert!(board.is_forbidden(Pos::new(7, 7)));
         assert!(unblockable_four(&mut board, Pos::new(6, 6)));
         // Without Black's horizontal two, (7, 7) is an ordinary block.
-        let mut board = renju(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
+        let mut board = renju_position(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
         assert!(!board.is_forbidden(Pos::new(7, 7)));
         assert!(!unblockable_four(&mut board, Pos::new(6, 6)));
+    }
+
+    /// Run `f` on a worker searching `board`.
+    fn with_worker<R>(board: Board, f: impl FnOnce(&mut Worker) -> R) -> R {
+        let engine = Engine::new(16);
+        let shared = Shared {
+            tt: Arc::clone(&engine.tt),
+            stop: Arc::clone(&engine.stop),
+            nodes: AtomicU64::new(0),
+            clock: engine.clock,
+            start: (engine.clock)(),
+            limits: Limits::depth(1),
+            prev_time: (engine.time_reduction, engine.last_value),
+            next_time: AtomicU64::new(1f64.to_bits()),
+        };
+        f(&mut Worker::new(&shared, 0, board))
+    }
+
+    #[test]
+    fn white_four_blocked_only_on_a_forbidden_cell_is_found() {
+        // Black's (7, 7) would make two open threes; White's (6, 6) makes
+        // a four whose only block is there.
+        let white = [(3, 3), (4, 4), (5, 5), (14, 14)];
+        let trap = renju_position(&[(7, 5), (7, 6), (5, 7), (6, 7), (2, 2)], &white);
+        assert_eq!(trap.side_to_move(), Color::White);
+        assert!(with_worker(trap.clone(), |w| w.white_forbidden_four()));
+        // With Black to move it is still found (White's, after a pass), and
+        // the board is left as it was.
+        let mut black_to_move = trap.clone();
+        black_to_move.play(Pos::new(0, 14));
+        assert_eq!(black_to_move.side_to_move(), Color::Black);
+        let hash = black_to_move.hash();
+        assert!(with_worker(black_to_move.clone(), |w| {
+            let found = w.white_forbidden_four();
+            assert_eq!(w.board.hash(), hash);
+            found
+        }));
+        // An ordinary block is no such four.
+        let plain = renju_position(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
+        assert!(!with_worker(plain, |w| w.white_forbidden_four()));
     }
 
     #[test]
@@ -2418,22 +2536,6 @@ mod tests {
             (defaults.lmp_base, defaults.lmp_power)
         );
         assert_ne!(renju.rfp_margin, defaults.rfp_margin);
-    }
-
-    /// Run `f` on a worker searching `board` to depth 1.
-    fn with_worker<R>(board: Board, f: impl FnOnce(&mut Worker) -> R) -> R {
-        let engine = Engine::new(16);
-        let shared = Shared {
-            tt: Arc::clone(&engine.tt),
-            stop: Arc::clone(&engine.stop),
-            nodes: AtomicU64::new(0),
-            clock: engine.clock,
-            start: (engine.clock)(),
-            limits: Limits::depth(1),
-            prev_time: (engine.time_reduction, engine.last_value),
-            next_time: AtomicU64::new(1f64.to_bits()),
-        };
-        f(&mut Worker::new(&shared, 0, board))
     }
 
     #[test]
