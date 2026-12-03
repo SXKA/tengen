@@ -27,7 +27,7 @@ use tengen_engine::{Color, Engine, Limits, Pos, Rule};
 const NO_SELECTIVITY: &str = "rfp_depth=0,razor_depth=0,futility_depth=0,trivial_depth=0,\
 distract_depth=0,threat_four_depth=0,probcut_depth=99,nmp_depth=99,iir_depth=99,se_depth=99,\
 lmr_depth=99,root_lmr_depth=99,lmp_base=1000,lmp_shallow_depth=0,fail_high_reduction=0,\
-alpha_reduce_max=0,quick_win=0,threat_horizon=0,qsearch_plies=0,ext_single=0,ext_tt=0,ext_tt_pv=0,\
+alpha_reduce_max=0,quick_win=0,renju_forbidden_four=0,threat_horizon=0,qsearch_plies=0,ext_single=0,ext_tt=0,ext_tt_pv=0,\
 ext_near_four=0,ext_near_four_far=0,tt_eval=0,aspiration_depth=2";
 
 /// Quiescence with no plies left: five threats are answered (under renju a
