@@ -699,7 +699,7 @@ params! {
     /// Renju: White's four whose only block is forbidden to Black wins at
     /// once; 1 scores White to move with one as a win, 2 also treats Black
     /// to move as under threat (0 off).
-    renju_forbidden_four = 0,
+    renju_forbidden_four = 2,
     /// Static wins in five plies (a four-three or a double open three the
     /// opponent cannot interrupt), as in Rapfi: 1 to detect them, 2 to also
     /// check renju four-threes as Rapfi does (Black's too, a block Black
