@@ -1792,6 +1792,7 @@ impl<'a> Worker<'a> {
             if depth >= p.nmp_depth
                 && beta.abs() < MATE_BOUND
                 && raw_eval >= beta + margin
+                && static_eval >= beta
                 && self.board.stone_of(them, 0).is_some()
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
@@ -1847,6 +1848,10 @@ impl<'a> Worker<'a> {
                 }
                 _ => 45,
             };
+            // Nothing left: quiescence, as Rapfi's VCF search.
+            if fdepth - cut <= 0 {
+                return self.qsearch(alpha, beta, ply, 0);
+            }
             (fdepth - cut, ((fdepth - cut) / PLY).max(1))
         } else {
             let iir_depth = if (PV || cut_node) && depth >= self.p.iir_depth && tt_move.is_none() {
