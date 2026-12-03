@@ -1070,10 +1070,11 @@ static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }
 const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     "",
     "",
-    // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms).
+    // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); the
+    // move-count pruning is Rapfi's, the default, since Rapfi's ordering.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
-     futility_margin=108,futility_score_cap=431,lmp_base=6,lmp_power=141,fail_high_margin=16,lmr_base=121,\
-     lmr_scale=98,lmr_history=5717,se_reduction=60",
+     futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
+     lmr_history=5717,se_reduction=60",
     "",
     "",
 ];
@@ -2402,6 +2403,18 @@ mod tests {
                 assert!(h.abs() <= max.max(1), "{bonus} {max}: {h}");
             }
         }
+    }
+
+    #[test]
+    fn renju_prunes_by_move_count_as_rapfi() {
+        // Renju keeps its own tuned margins but Rapfi's move-count pruning.
+        let renju = over_rule(RULE_OVERRIDES[Rule::Renju.index()], "").unwrap();
+        let defaults = Params::default();
+        assert_eq!(
+            (renju.lmp_base, renju.lmp_power),
+            (defaults.lmp_base, defaults.lmp_power)
+        );
+        assert_ne!(renju.rfp_margin, defaults.rfp_margin);
     }
 
     #[test]
