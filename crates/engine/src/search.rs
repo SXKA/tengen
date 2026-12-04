@@ -2112,7 +2112,13 @@ impl<'a> Worker<'a> {
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: if in_threat { 0 } else { static_eval },
+                // A node facing a threat has no evaluation of its own; the
+                // table-first quiescence still wants one.
+                eval: match (in_threat, self.p.qsearch_tt != 0) {
+                    (false, _) => static_eval,
+                    (true, true) => eval::evaluate(&self.board),
+                    (true, false) => 0,
+                },
                 depth,
                 bound,
                 is_pv: tt_pv,
@@ -2299,11 +2305,11 @@ impl<'a> Worker<'a> {
                 return v;
             }
         }
-        // The table's evaluation, but for a node facing an open three, whose
-        // entry from the main search holds none.
+        // The table's evaluation: the main search stores one even for nodes
+        // facing a threat when this is on.
         let raw = match early {
-            Some(e) if board.p4_count(them, Pattern4::BFlex4) == 0 => e.eval,
-            _ => eval::evaluate(board),
+            Some(e) => e.eval,
+            None => eval::evaluate(board),
         };
         let mut stand = raw;
         if let Some(e) = early {
@@ -2319,7 +2325,8 @@ impl<'a> Worker<'a> {
             }
         }
         if stand >= beta {
-            if reuse {
+            // As Rapfi, only where the table had nothing.
+            if reuse && early.is_none() {
                 self.shared.tt.store(
                     key,
                     TtEntry {
