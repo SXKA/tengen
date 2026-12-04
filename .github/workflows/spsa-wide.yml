@@ -105,7 +105,7 @@ jobs:
   tune:
     needs: [build, chains, rapfi]
     # Without an opponent the Rapfi job is skipped, which would skip this too.
-    if: always() && needs.build.result == 'success' && needs.chains.result == 'success' && needs.rapfi.result != 'failure' && needs.rapfi.result != 'cancelled'
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.chains.result == 'success' && needs.rapfi.result != 'failure' && needs.rapfi.result != 'cancelled' }}
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +129,8 @@ jobs:
           sparse-checkout: crates/arena/openings
       - name: Tune
         run: |
+          # A failed tuner (a missing book, say) must fail the job, not tee.
+          set -o pipefail
           chmod +x dist/pbrain-tengen dist/tengen-spsa
           extra=""
           if [ "${{ inputs.opponent }}" = rapfi-classical ]; then
