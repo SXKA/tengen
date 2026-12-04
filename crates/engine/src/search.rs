@@ -546,6 +546,9 @@ struct LateMove {
     threat: bool,
     /// Continues the attack of our move two plies back (`lmr_continuous`).
     continuous: bool,
+    /// In renju, a point that looks forbidden to Black but is not, or a
+    /// White move there (`lmr_false_forbid`).
+    false_forbid: bool,
     /// For a useless move: far from the opponent's last stone, far from our
     /// own (`useless_far`).
     far: (bool, bool),
@@ -564,6 +567,7 @@ impl Params {
         r -= (m.stat - self.lmr_stat_bias) / self.lmr_history.max(1);
         r -= m.threat as i32 * self.lmr_threat;
         r -= m.continuous as i32 * self.lmr_continuous;
+        r -= m.false_forbid as i32 * self.lmr_false_forbid;
         r += self.useless_far_opponent * m.far.0 as i32 + self.useless_far_own * m.far.1 as i32;
         // In hundredths: the table unrounded when lmr_frac is on, the
         // adjustments whole plies.
@@ -729,6 +733,10 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Late move reductions: plies less in renju for a move on a point with
+    /// a forbidden pattern for Black (Black's when the point is in fact
+    /// allowed, or White's), which Rapfi counts as important (Rapfi: 1.03).
+    lmr_false_forbid = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -2003,6 +2011,9 @@ impl<'a> Worker<'a> {
             let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY;
 
             self.move_p4[ply] = self.board.p4(pos, us);
+            let false_forbid = self.p.lmr_false_forbid != 0
+                && self.board.rule() == Rule::Renju
+                && self.board.p4(pos, Color::Black) == Pattern4::Forbidden;
             self.shared.tt.prefetch(self.board.hash_after(pos));
             self.board.play(pos);
             let mut v;
@@ -2048,6 +2059,7 @@ impl<'a> Worker<'a> {
                         // opponent's threes as much as quiet moves.
                         threat: forced || self.board.p4(pos, us) >= Pattern4::HFlex3,
                         continuous,
+                        false_forbid,
                         far,
                         new_fdepth,
                     });
@@ -2639,7 +2651,7 @@ mod tests {
     /// defaults.
     fn lmr_params(extra: &str) -> Params {
         let base = "lmr_frac=0,lmr_min=-100,lmr_cut_node=1,lmr_tt_pv=2,lmr_improving=4,lmr_threat=8,\
-lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64";
+lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64,lmr_false_forbid=128";
         Params::parse(&format!("{base},{extra}")).unwrap()
     }
 
@@ -2671,6 +2683,7 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
         assert_eq!(r(&|m| m.improving = true), -4 * PLY);
         assert_eq!(r(&|m| m.threat = true), -8 * PLY);
         assert_eq!(r(&|m| m.continuous = true), -16 * PLY);
+        assert_eq!(r(&|m| m.false_forbid = true), -128 * PLY);
         // A killer is not reduced more for being at a cut node, and a
         // killer elsewhere is not reduced less.
         assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
