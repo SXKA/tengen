@@ -894,6 +894,14 @@ params! {
     se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
+    /// Singular extension: hundredths of a ply the table move is reduced
+    /// when it was not singular but its table value is above beta (Rapfi
+    /// 148).
+    se_fh_reduction = 100,
+    /// 1 to search a PV move again with the full window at the depth its
+    /// reduced search was re-searched at (deeper or shallower), as Rapfi
+    /// does; 0 at the unreduced depth.
+    pv_research_full = 0,
     /// Late move reductions: from this depth on.
     lmr_depth = 3,
     /// Useless defences: reduced more when farther than this from a last
@@ -1982,7 +1990,11 @@ impl<'a> Worker<'a> {
             // Fractional extensions, as in Rapfi: a single reply, and the
             // table move when it was not tested for singularity (more if it
             // is a four near our last move).
-            let mut extension = extension * PLY;
+            let mut extension = if extension < 0 {
+                -self.p.se_fh_reduction
+            } else {
+                extension * PLY
+            };
             if single_reply && extension == PLY {
                 extension = self.p.ext_single;
             } else if extension == 0 && !singular_tried && Some(pos) == tt_move && ply < self.extension_limit() {
@@ -2053,6 +2065,7 @@ impl<'a> Worker<'a> {
                     });
                 }
                 v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
+                let mut pv_fdepth = new_fdepth;
                 if v > alpha && r > 0 {
                     let full = self
                         .p
@@ -2060,9 +2073,12 @@ impl<'a> Worker<'a> {
                     if full > new_fdepth - r {
                         v = -self.search::<false>(-alpha - 1, -alpha, full, ply + 1, !cut_node);
                     }
+                    if self.p.pv_research_full != 0 {
+                        pv_fdepth = full;
+                    }
                 }
                 if PV && v > alpha && v < beta {
-                    v = -self.search::<true>(-beta, -alpha, new_fdepth, ply + 1, false);
+                    v = -self.search::<true>(-beta, -alpha, pv_fdepth, ply + 1, false);
                 }
             }
             self.board.undo();
