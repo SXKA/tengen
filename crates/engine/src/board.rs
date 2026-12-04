@@ -830,6 +830,13 @@ impl Board {
         self.p4_count[color.index()][p4 as usize] as u32
     }
 
+    /// Number of empty cells where `color` would form each combination,
+    /// indexed by [`Pattern4`].
+    #[inline]
+    pub fn p4_counts(&self, color: Color) -> &[u16; Pattern4::COUNT] {
+        &self.p4_count[color.index()]
+    }
+
     /// Number of empty cells where `color` would form at least `p4`.
     pub fn p4_count_at_least(&self, color: Color, p4: Pattern4) -> u32 {
         self.p4_count[color.index()][p4 as usize..]

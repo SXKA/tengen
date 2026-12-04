@@ -894,6 +894,12 @@ params! {
     se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
+    /// Correction history: percent of the learned error of the static
+    /// evaluation, by side to move and both sides' threat counts, added to
+    /// it in the main search (Stockfish's correction history; 0: off).
+    corr_weight = 0,
+    /// 1 to add the correction to the quiescence stand-pat as well.
+    corr_qsearch = 0,
     /// Late move reductions: from this depth on.
     lmr_depth = 3,
     /// Useless defences: reduced more when farther than this from a last
@@ -1150,6 +1156,11 @@ pub fn set_params_text(text: &str) -> Result<(), String> {
 const NODE_CHECK: u64 = 1024;
 
 /// One search thread.
+/// Entries in each side's correction history.
+const CORR_SIZE: usize = 1 << 14;
+/// Bound on a correction entry, in eighths of an evaluation unit.
+const CORR_LIMIT: i32 = 4096;
+
 struct Worker<'a> {
     shared: &'a Shared,
     id: usize,
@@ -1165,6 +1176,10 @@ struct Worker<'a> {
     /// Rapfi's counter moves: by the color and cell of the opponent's last
     /// move, the reply that last refuted it and the combination it made.
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
+    /// Correction history: by the side to move and a hash of both sides'
+    /// threat counts, how far the search found the static evaluation off,
+    /// in eighths of an evaluation unit.
+    corr: Box<[[i16; CORR_SIZE]; 2]>,
     killers: Vec<[Pos; 2]>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
@@ -1199,6 +1214,7 @@ impl<'a> Worker<'a> {
             history: Box::new([[0; CELLS]; 2]),
             attack_history: Box::new([[0; CELLS]; 2]),
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
+            corr: vec![[0; CORR_SIZE]; 2].into_boxed_slice().try_into().unwrap(),
             killers: vec![[Pos::NONE; 2]; plies],
             best_changes: 0,
             q_p4: vec![Pattern4::None; plies],
@@ -1530,6 +1546,25 @@ impl<'a> Worker<'a> {
         *h = gravity(*h, bonus, self.p.history_max);
     }
 
+    /// The correction-history slot for the side to move: a hash of both
+    /// sides' counts (up to three) of each combination from an open two to
+    /// an open four.
+    fn corr_index(&self, us: Color) -> usize {
+        let mut h: u64 = 0;
+        for c in [us, us.opponent()] {
+            let counts = self.board.p4_counts(c);
+            for &n in &counts[Pattern4::LFlex2 as usize..=Pattern4::BFlex4 as usize] {
+                h = (h << 2) | n.min(3) as u64;
+            }
+        }
+        (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - CORR_SIZE.trailing_zeros())) as usize
+    }
+
+    /// The correction to add to the static evaluation of the side to move.
+    fn correction(&self, us: Color, index: usize) -> Value {
+        self.corr[us.index()][index] as Value * self.p.corr_weight / 800
+    }
+
     fn attack_history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
         let h = &mut self.attack_history[color][pos.index()];
         *h = gravity(*h, bonus, self.p.history_max);
@@ -1658,12 +1693,23 @@ impl<'a> Worker<'a> {
         }
         let board = &self.board;
 
-        let static_eval = if in_threat {
+        // The evaluation as the table keeps it, before any correction.
+        let stored_eval = if in_threat {
             -INFINITE
         } else {
             tte.map(|e| e.eval).unwrap_or_else(|| eval::evaluate(board))
         };
-        // Kept for the table and the null move when tt_eval changes it.
+        let corr_index = if self.p.corr_weight != 0 && !in_threat {
+            self.corr_index(us)
+        } else {
+            0
+        };
+        let static_eval = if self.p.corr_weight != 0 && !in_threat {
+            (stored_eval + self.correction(us, corr_index)).clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
+        } else {
+            stored_eval
+        };
+        // Kept for the null move and the correction when tt_eval changes it.
         let raw_eval = static_eval;
         self.evals[ply] = if in_threat && self.p.threat_eval != 0 {
             match ply.checked_sub(1).map(|p| self.evals[p]) {
@@ -2141,12 +2187,24 @@ impl<'a> Worker<'a> {
         if excluded != Pos::NONE {
             return best;
         }
+        // Learn how far the evaluation was off, where the bound says so.
+        if self.p.corr_weight != 0
+            && !in_threat
+            && best.abs() < MATE_BOUND
+            && !(bound == Bound::Lower && best <= raw_eval)
+            && !(bound == Bound::Upper && best >= raw_eval)
+        {
+            let bonus = ((best - raw_eval) * depth).clamp(-CORR_LIMIT / 4, CORR_LIMIT / 4);
+            let e = &mut self.corr[us.index()][corr_index];
+            let v = *e as i32;
+            *e = (v + bonus - v * bonus.abs() / CORR_LIMIT) as i16;
+        }
         self.shared.tt.store(
             key,
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: if in_threat { 0 } else { raw_eval },
+                eval: if in_threat { 0 } else { stored_eval },
                 depth,
                 bound,
                 is_pv: tt_pv,
@@ -2315,8 +2373,11 @@ impl<'a> Worker<'a> {
         if self.p.renju_forbidden_four != 0 && us == Color::White && self.white_forbidden_four() {
             return mate_in(ply + 3);
         }
+        let mut stand = eval::evaluate(&self.board);
+        if self.p.corr_weight != 0 && self.p.corr_qsearch != 0 {
+            stand = (stand + self.correction(us, self.corr_index(us))).clamp(-MATE_BOUND + 1, MATE_BOUND - 1);
+        }
         let board = &self.board;
-        let stand = eval::evaluate(board);
         if stand >= beta {
             return stand;
         }
