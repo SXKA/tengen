@@ -65,6 +65,7 @@ fn extreme_parameters_search() {
         "history_bonus=0,history_bonus_lin=100000,history_bonus_const=100000,history_bonus_max=100000,tt_move_history=1",
         "lmr_depth=1,lmr_min=-1000,lmr_killer_cut=1,lmr_deeper=-1000,lmr_deeper_slope=0,lmr_deeper2=-1000,lmr_deeper2_slope=0,lmr_history=1,lmr_attack_weight=100000,lmr_stat_bias=-100000",
         "lmr_depth=1,lmr_shallower=100000,lmr_quiet_weight=-100000,lmr_stat_bias=100000,lmr_history=1",
+        "frac_margins=1,se_depth=1,rfp_depth=99,razor_depth=99,futility_depth=99",
     ] {
         assert!(bench(params).contains("nodes"), "--params {params}");
     }

@@ -602,22 +602,50 @@ impl Params {
     /// Reverse futility: how far above beta the static evaluation must be
     /// to return it at `depth`; less when `improving`, more per ply at a
     /// cut node with no table entry (`no_tt_cut`).
+    #[cfg(test)]
     fn rfp_margin(&self, depth: i32, improving: bool, no_tt_cut: bool) -> Value {
+        self.rfp_margin_at(depth * PLY, improving, no_tt_cut)
+    }
+
+    /// The depth, in hundredths of a ply, the pruning margins are scaled by
+    /// (`frac_margins`).
+    fn margin_depth(&self, depth: i32, fdepth: i32) -> i32 {
+        match self.frac_margins {
+            0 => depth * PLY,
+            1 => fdepth,
+            _ => (fdepth - PLY / 2).max(0),
+        }
+    }
+
+    /// [`Params::rfp_margin`] at `fdepth` hundredths of a ply.
+    fn rfp_margin_at(&self, fdepth: i32, improving: bool, no_tt_cut: bool) -> Value {
         let per_ply = self.rfp_margin - self.rfp_no_tt * no_tt_cut as i32;
-        (per_ply * (depth - self.rfp_offset) - self.rfp_improving * improving as i32).max(0)
+        (per_ply * (fdepth - self.rfp_offset * PLY) / PLY - self.rfp_improving * improving as i32).max(0)
     }
 
     /// Razoring: how far below alpha the static evaluation must be at
     /// `depth` to trust quiescence.
+    #[cfg(test)]
     fn razor_margin(&self, depth: i32) -> Value {
-        self.razor_base + self.razor_margin * depth
+        self.razor_margin_at(depth * PLY)
+    }
+
+    /// [`Params::razor_margin`] at `fdepth` hundredths of a ply.
+    fn razor_margin_at(&self, fdepth: i32) -> Value {
+        self.razor_base + self.razor_margin * fdepth / PLY
     }
 
     /// Futility pruning: what a quiet move with ordering score `score` may
     /// add to the static evaluation at `depth`.
+    #[cfg(test)]
     fn futility_margin(&self, depth: i32, score: i32) -> Value {
+        self.futility_margin_at(depth * PLY, score)
+    }
+
+    /// [`Params::futility_margin`] at `fdepth` hundredths of a ply.
+    fn futility_margin_at(&self, fdepth: i32, score: i32) -> Value {
         self.futility_base
-            + self.futility_margin * depth
+            + self.futility_margin * fdepth / PLY
             + score.min(self.futility_score_cap) / self.futility_score_div.max(1)
     }
 
@@ -894,6 +922,10 @@ params! {
     se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
+    /// 1 to scale the reverse futility, razoring, futility and singular
+    /// margins by the fractional depth left, as Rapfi does; 2 by that less
+    /// half a ply (as large on average as whole plies); 0 by whole plies.
+    frac_margins = 0,
     /// Late move reductions: from this depth on.
     lmr_depth = 3,
     /// Useless defences: reduced more when farther than this from a last
@@ -1693,11 +1725,14 @@ impl<'a> Worker<'a> {
         if !PV && !in_threat && excluded == Pos::NONE && static_eval.abs() < MATE_BOUND {
             // Reverse futility: far above beta with shallow depth left.
             let p = &self.p;
-            if depth <= p.rfp_depth && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta {
+            let mdepth = p.margin_depth(depth, fdepth);
+            if depth <= p.rfp_depth
+                && static_eval - p.rfp_margin_at(mdepth, improving, cut_node && tte.is_none()) >= beta
+            {
                 return static_eval;
             }
             // Razoring: far below alpha, and no forcing win changes that.
-            if depth <= p.razor_depth && static_eval + p.razor_margin(depth) <= alpha {
+            if depth <= p.razor_depth && static_eval + p.razor_margin_at(mdepth) <= alpha {
                 let v = self.qsearch(alpha, alpha + 1, ply, 0);
                 if v <= alpha || self.p.razor_verify == 0 {
                     return v;
@@ -1924,7 +1959,8 @@ impl<'a> Worker<'a> {
             if !PV && !in_threat && !tactical && best > -MATE_BOUND && move_count > 1 {
                 // Futility pruning of quiet moves near the leaves.
                 let p = &self.p;
-                if depth <= p.futility_depth && static_eval + p.futility_margin(depth, m.score) <= alpha {
+                let mdepth = p.margin_depth(depth, fdepth);
+                if depth <= p.futility_depth && static_eval + p.futility_margin_at(mdepth, m.score) <= alpha {
                     continue;
                 }
             }
@@ -1949,7 +1985,9 @@ impl<'a> Worker<'a> {
                 singular_tried = true;
                 let former_pv = (!PV && tt_pv) as i32;
                 let tt_value = value_from_tt(e.value, ply);
-                let singular_beta = tt_value - depth * (self.p.se_margin + self.p.se_former_pv * former_pv) / 100;
+                let mdepth = self.p.margin_depth(depth, fdepth);
+                let singular_beta =
+                    tt_value - mdepth * (self.p.se_margin + self.p.se_former_pv * former_pv) / (100 * PLY);
                 let singular_depth = depth - (depth * self.p.se_reduction / 100 - former_pv);
                 self.excluded[ply] = pos;
                 let v = self.search::<false>(singular_beta - 1, singular_beta, singular_depth * PLY, ply, cut_node);
