@@ -30,6 +30,16 @@ on:
         type: choice
         options: [freestyle, standard, renju, caro, freestyle-caro]
         default: freestyle
+      opponent:
+        description: Self-play, or both perturbed versions against Rapfi classical (tuning for that opponent)
+        type: choice
+        options: [self, rapfi-classical]
+        default: self
+      book:
+        description: Openings - random balanced ones, or a book (balanced, or the Gomocup experts')
+        type: choice
+        options: [random, balanced, gomocup]
+        default: random
 
 permissions:
   contents: read
@@ -58,6 +68,32 @@ jobs:
           name: binaries
           path: dist
 
+  rapfi:
+    if: inputs.opponent == 'rapfi-classical'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: dhbloo/rapfi
+          path: rapfi
+      - uses: actions/checkout@v7
+        with:
+          repository: dhbloo/rapfi-networks
+          path: networks
+      - name: Build Rapfi classical
+        run: |
+          cmake -S rapfi/Rapfi -B build -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_SSE=ON -DUSE_AVX2=ON -DUSE_AVX512=OFF -DUSE_BMI2=OFF -DUSE_VNNI=OFF -DNO_COMMAND_MODULES=ON
+          cmake --build build -j "$(nproc)"
+          strip build/pbrain-rapfi
+          mkdir -p dist
+          cp build/pbrain-rapfi networks/classical/*.bin dist/
+          cp networks/config-example/gomocalc-classical260809.toml dist/config.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rapfi
+          path: dist
+
   chains:
     runs-on: ubuntu-latest
     outputs:
@@ -67,7 +103,9 @@ jobs:
         run: echo "list=[$(seq -s, 1 ${{ inputs.chains }})]" >> "$GITHUB_OUTPUT"
 
   tune:
-    needs: [build, chains]
+    needs: [build, chains, rapfi]
+    # Without an opponent the Rapfi job is skipped, which would skip this too.
+    if: always() && needs.build.result == 'success' && needs.chains.result == 'success' && needs.rapfi.result != 'failure' && needs.rapfi.result != 'cancelled'
     strategy:
       fail-fast: false
       matrix:
@@ -79,10 +117,29 @@ jobs:
         with:
           name: binaries
           path: dist
+      - uses: actions/download-artifact@v8
+        if: inputs.opponent == 'rapfi-classical'
+        with:
+          name: rapfi
+          path: rapfi
+      - uses: actions/checkout@v7
+        if: inputs.book != 'random'
+        with:
+          path: repo
+          sparse-checkout: crates/arena/openings
       - name: Tune
         run: |
           chmod +x dist/pbrain-tengen dist/tengen-spsa
-          dist/tengen-spsa \
+          extra=""
+          if [ "${{ inputs.opponent }}" = rapfi-classical ]; then
+            chmod +x rapfi/pbrain-rapfi
+            extra="--opponent rapfi/pbrain-rapfi"
+          fi
+          case "${{ inputs.book }}" in
+            balanced) extra="$extra --openings repo/crates/arena/openings/${{ inputs.rule }}-15.txt" ;;
+            gomocup) extra="$extra --openings repo/crates/arena/openings/gomocup/${{ inputs.rule }}-15.txt" ;;
+          esac
+          dist/tengen-spsa $extra \
             --brain dist/pbrain-tengen \
             --spec dist/spec.txt \
             --pairs ${{ inputs.pairs }} \
