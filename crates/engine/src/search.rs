@@ -896,8 +896,8 @@ params! {
     se_double_max = 11,
     /// 1 to take a table cutoff only from an entry searched at least as
     /// deep as the fractional depth left, as Rapfi compares its whole-ply
-    /// table depth with its fractional depth; 0 from one as deep in whole
-    /// plies.
+    /// table depth with its fractional depth, and to store a search of less
+    /// than a ply as depth 0; 0 from one as deep in whole plies.
     tt_cut_frac = 0,
     /// Late move reductions: from this depth on.
     lmr_depth = 3,
@@ -2153,7 +2153,14 @@ impl<'a> Worker<'a> {
                 best_move,
                 value: value_to_tt(best, ply),
                 eval: if in_threat { 0 } else { raw_eval },
-                depth,
+                // With tt_cut_frac, a search of less than a ply is stored
+                // as depth 0, as Rapfi's int depth truncates it, so it cuts
+                // no main-search node.
+                depth: if self.p.tt_cut_frac != 0 && fdepth < PLY {
+                    0
+                } else {
+                    depth
+                },
                 bound,
                 is_pv: tt_pv,
             },
