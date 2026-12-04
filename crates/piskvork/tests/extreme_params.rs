@@ -43,6 +43,8 @@ fn extreme_parameters_search() {
         "alpha_reduce_min=0,alpha_reduce_max=100",
         "qsearch_plies=0,qsearch_plain_fours=0",
         "aspiration=0,aspiration_depth=0",
+        "qsearch_tt=1,qsearch_plies=0",
+        "qsearch_tt=1,qsearch_plies=1000",
         "history_max=0,history_bonus=0",
         "time_falling_min=2000,time_falling_max=0",
         "fail_high_margin=0,fail_high_reduction=3",

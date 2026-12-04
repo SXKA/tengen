@@ -696,6 +696,11 @@ params! {
     probcut_reduction = 4,
     /// See `probcut_depth`.
     probcut_moves = 3,
+    /// Quiescence reads the table first, as Rapfi's VCF search: a fitting
+    /// entry returns at once, the stored evaluation stands in for a fresh
+    /// one (outside a threat) and a bound improves it, and a stand-pat
+    /// cutoff is stored (1). 0: evaluate first, probe after.
+    qsearch_tt = 0,
     /// Renju: White's four whose only block is forbidden to Black wins at
     /// once; 1 scores White to move with one as a win, 2 also treats Black
     /// to move as under threat (0 off).
@@ -2277,23 +2282,71 @@ impl<'a> Worker<'a> {
             return mate_in(ply + 3);
         }
         let board = &self.board;
-        let stand = eval::evaluate(board);
+        let key = board.hash();
+        let reuse = self.p.qsearch_tt != 0;
+        let early = if reuse { self.shared.tt.probe(key) } else { None };
+        if let Some(e) = early
+            && e.depth >= 0
+        {
+            let v = value_from_tt(e.value, ply);
+            let fits = match e.bound {
+                Bound::Exact => true,
+                Bound::Lower => v >= beta,
+                Bound::Upper => v <= alpha,
+                Bound::None => false,
+            };
+            if fits {
+                return v;
+            }
+        }
+        // The table's evaluation, but for a node facing an open three, whose
+        // entry from the main search holds none.
+        let raw = match early {
+            Some(e) if board.p4_count(them, Pattern4::BFlex4) == 0 => e.eval,
+            _ => eval::evaluate(board),
+        };
+        let mut stand = raw;
+        if let Some(e) = early {
+            let v = value_from_tt(e.value, ply);
+            let improves = match e.bound {
+                Bound::Exact => true,
+                Bound::Lower => v > stand,
+                Bound::Upper => v < stand,
+                Bound::None => false,
+            };
+            if improves {
+                stand = v;
+            }
+        }
         if stand >= beta {
+            if reuse {
+                self.shared.tt.store(
+                    key,
+                    TtEntry {
+                        best_move: None,
+                        value: value_to_tt(stand, ply),
+                        eval: raw,
+                        depth: 0,
+                        bound: Bound::Lower,
+                        is_pv: false,
+                    },
+                );
+            }
             return stand;
         }
+        let board = &self.board;
         if board.p4_count(us, Pattern4::BFlex4) > 0 && board.p4_count_at_least(them, Pattern4::EBlock4) == 0 {
             return mate_in(ply + 3);
         }
         if self.p.quick_win != 0 && self.wins_in_five(us, them) {
             return mate_in(ply + 5);
         }
-        let board = &self.board;
         if qply >= self.p.qsearch_plies.max(0) as usize {
             return stand;
         }
-        let key = board.hash();
-        let tte = self.shared.tt.probe(key);
-        if let Some(e) = tte
+        let tte = if reuse { early } else { self.shared.tt.probe(key) };
+        if !reuse
+            && let Some(e) = tte
             && e.depth >= 0
         {
             let v = value_from_tt(e.value, ply);
@@ -2372,7 +2425,7 @@ impl<'a> Worker<'a> {
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: stand,
+                eval: raw,
                 depth: 0,
                 bound,
                 is_pv: false,
