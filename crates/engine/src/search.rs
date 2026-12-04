@@ -894,6 +894,11 @@ params! {
     se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
+    /// 1 to take a table cutoff only from an entry searched at least as
+    /// deep as the fractional depth left, as Rapfi compares its whole-ply
+    /// table depth with its fractional depth; 0 from one as deep in whole
+    /// plies.
+    tt_cut_frac = 0,
     /// Late move reductions: from this depth on.
     lmr_depth = 3,
     /// Useless defences: reduced more when farther than this from a last
@@ -1614,6 +1619,7 @@ impl<'a> Worker<'a> {
             && excluded == Pos::NONE
             && let Some(e) = tte
             && e.depth >= depth
+            && (self.p.tt_cut_frac == 0 || e.depth * PLY >= fdepth)
         {
             let v = value_from_tt(e.value, ply);
             let fits = match e.bound {
