@@ -743,6 +743,15 @@ params! {
     /// The re-search is a ply shallower if the reduced search beat the best
     /// value by less than this per ply of depth (0: never; Rapfi: 2).
     lmr_shallower = 2,
+    /// A node facing a threat takes the parent's evaluation negated, so the
+    /// node two plies later compares with it, as in Rapfi (1), rather than
+    /// counting as improving whatever its evaluation (0).
+    threat_eval = 1,
+    /// Rapfi's internal iterative reduction (1): on the PV only, 0.45 ply
+    /// without a table move, and with one 0.19 of the plies the table entry
+    /// is short of, up to 3.6; none at cut nodes. 0: Tengen's, a whole ply
+    /// at PV and cut nodes without a table move.
+    iir_rapfi = 1,
     /// Fractional depth: the extension of a single reply, in hundredths
     /// (Rapfi 110).
     ext_single = 100,
@@ -1654,7 +1663,16 @@ impl<'a> Worker<'a> {
         } else {
             tte.map(|e| e.eval).unwrap_or_else(|| eval::evaluate(board))
         };
-        self.evals[ply] = static_eval;
+        // Kept for the table and the null move when tt_eval changes it.
+        let raw_eval = static_eval;
+        self.evals[ply] = if in_threat && self.p.threat_eval != 0 {
+            match ply.checked_sub(1).map(|p| self.evals[p]) {
+                Some(parent) if parent.abs() < INFINITE => -parent,
+                _ => 0,
+            }
+        } else {
+            static_eval
+        };
         let improving = !in_threat && ply >= 2 && static_eval > self.evals[ply - 2];
 
         // Rapfi's better estimate: the table value when its bound says the
@@ -1692,7 +1710,8 @@ impl<'a> Worker<'a> {
             let margin = (p.nmp_margin_base - p.nmp_margin_slope * depth).max(p.nmp_margin_min);
             if depth >= p.nmp_depth
                 && beta.abs() < MATE_BOUND
-                && static_eval >= beta + margin
+                && raw_eval >= beta + margin
+                && static_eval >= beta
                 && self.board.stone_of(them, 0).is_some()
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
@@ -1734,13 +1753,33 @@ impl<'a> Worker<'a> {
         }
 
         // Internal iterative reduction: no move to try first, search less.
-        let iir_depth = if (PV || cut_node) && depth >= self.p.iir_depth && tt_move.is_none() {
-            (depth - self.p.iir_reduction).max(1)
+        let (mut fdepth, mut depth) = if self.p.iir_rapfi != 0 {
+            // Rapfi's: on the PV only, fractional, and also when the table
+            // move comes from a much shallower search.
+            let cut = match tte {
+                _ if !PV => 0,
+                Some(e) if tt_move.is_some() => {
+                    if depth > 1 {
+                        ((fdepth - e.depth * PLY) * 19 / 100).clamp(0, 360)
+                    } else {
+                        0
+                    }
+                }
+                _ => 45,
+            };
+            // Nothing left: quiescence, as Rapfi's VCF search.
+            if fdepth - cut <= 0 {
+                return self.qsearch(alpha, beta, ply, 0);
+            }
+            (fdepth - cut, ((fdepth - cut) / PLY).max(1))
         } else {
-            depth
+            let iir_depth = if (PV || cut_node) && depth >= self.p.iir_depth && tt_move.is_none() {
+                (depth - self.p.iir_reduction).max(1)
+            } else {
+                depth
+            };
+            (fdepth - (depth - iir_depth) * PLY, iir_depth)
         };
-        let mut fdepth = fdepth - (depth - iir_depth) * PLY;
-        let mut depth = iir_depth;
 
         let mut list = std::mem::take(&mut self.lists[ply]);
         let kind = movegen::generate(&mut self.board, &mut list);
@@ -2107,7 +2146,7 @@ impl<'a> Worker<'a> {
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: if in_threat { 0 } else { static_eval },
+                eval: if in_threat { 0 } else { raw_eval },
                 depth,
                 bound,
                 is_pv: tt_pv,
