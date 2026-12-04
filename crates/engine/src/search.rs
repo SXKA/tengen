@@ -612,7 +612,7 @@ impl Params {
     fn margin_depth(&self, depth: i32, fdepth: i32) -> i32 {
         match self.frac_margins {
             0 => depth * PLY,
-            1 => fdepth,
+            1 => fdepth.max(0),
             _ => (fdepth - PLY / 2).max(0),
         }
     }
