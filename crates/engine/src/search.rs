@@ -267,6 +267,8 @@ pub struct Engine {
     /// and that move's value, carried to the next move of the game.
     time_reduction: f64,
     last_value: Option<Value>,
+    /// The main search thread's correction history, kept for the game.
+    corr: Option<Box<CorrTable>>,
 }
 
 impl Engine {
@@ -279,6 +281,7 @@ impl Engine {
             stop: Arc::new(AtomicBool::new(false)),
             time_reduction: 1.0,
             last_value: None,
+            corr: None,
         }
     }
 
@@ -311,11 +314,28 @@ impl Engine {
         self.tt.clear();
         self.time_reduction = 1.0;
         self.last_value = None;
+        self.corr = None;
     }
 
     /// A flag that stops the running search when set.
     pub fn stop_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stop)
+    }
+
+    /// The main thread's search, with the game's correction history.
+    fn main_thread(
+        shared: &Shared,
+        board: &Board,
+        corr: &mut Option<Box<CorrTable>>,
+        on_info: &mut impl FnMut(&Info),
+    ) -> SearchResult {
+        let mut worker = Worker::new(shared, 0, board.clone());
+        if let Some(table) = corr.take() {
+            worker.corr = table;
+        }
+        let result = worker.think(on_info);
+        *corr = Some(std::mem::replace(&mut worker.corr, new_corr_table()));
+        result
     }
 
     /// Find the best move for the side to move. `on_info` is called after
@@ -346,7 +366,7 @@ impl Engine {
                         .expect("spawn search thread")
                 })
                 .collect();
-            let result = Worker::new(&shared, 0, board.clone()).think(&mut on_info);
+            let result = Self::main_thread(&shared, board, &mut self.corr, &mut on_info);
             shared.stop.store(true, Relaxed);
             for helper in helpers {
                 let _ = helper.join();
@@ -359,7 +379,7 @@ impl Engine {
             if self.threads > 1 {
                 pool::start(&shared, board, self.threads);
             }
-            let result = Worker::new(&shared, 0, board.clone()).think(&mut on_info);
+            let result = Self::main_thread(&shared, board, &mut self.corr, &mut on_info);
             shared.stop.store(true, Relaxed);
             if self.threads > 1 {
                 pool::finish();
@@ -371,7 +391,7 @@ impl Engine {
             not(feature = "threads"),
             not(all(target_arch = "wasm32", target_feature = "atomics"))
         ))]
-        let result = Worker::new(&shared, 0, board.clone()).think(&mut on_info);
+        let result = Self::main_thread(&shared, board, &mut self.corr, &mut on_info);
 
         if shared.limits.dynamic {
             self.time_reduction = f64::from_bits(shared.next_time.load(Relaxed));
@@ -894,9 +914,11 @@ params! {
     se_double_cap = 7,
     /// At most this many double extensions on a line.
     se_double_max = 11,
-    /// Correction history: percent of the learned error of the static
-    /// evaluation, by side to move and both sides' threat counts, added to
-    /// it in the main search (Stockfish's correction history; 0: off).
+    /// Correction history (Stockfish's, 0: off): how much of the learned
+    /// error of the static evaluation, by side to move and both sides'
+    /// threat counts, is added to it in the main search; 100 makes a full
+    /// entry 32 evaluation units. As the error is learned against the
+    /// corrected evaluation, this is a gain rather than a fraction.
     corr_weight = 0,
     /// 1 to add the correction to the quiescence stand-pat as well.
     corr_qsearch = 0,
@@ -1155,12 +1177,19 @@ pub fn set_params_text(text: &str) -> Result<(), String> {
 
 const NODE_CHECK: u64 = 1024;
 
-/// One search thread.
 /// Entries in each side's correction history.
 const CORR_SIZE: usize = 1 << 14;
-/// Bound on a correction entry, in eighths of an evaluation unit.
-const CORR_LIMIT: i32 = 4096;
+/// Bound on a correction entry; `corr_weight` 100 makes a full entry 32
+/// evaluation units, as in Stockfish.
+const CORR_LIMIT: i32 = 1024;
+/// A correction history: by side to move, then by [`Worker::corr_index`].
+type CorrTable = [[i16; CORR_SIZE]; 2];
 
+fn new_corr_table() -> Box<CorrTable> {
+    vec![[0; CORR_SIZE]; 2].into_boxed_slice().try_into().unwrap()
+}
+
+/// One search thread.
 struct Worker<'a> {
     shared: &'a Shared,
     id: usize,
@@ -1177,9 +1206,9 @@ struct Worker<'a> {
     /// move, the reply that last refuted it and the combination it made.
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
     /// Correction history: by the side to move and a hash of both sides'
-    /// threat counts, how far the search found the static evaluation off,
-    /// in eighths of an evaluation unit.
-    corr: Box<[[i16; CORR_SIZE]; 2]>,
+    /// threat counts, how far the search found the static evaluation off.
+    /// The main thread's is kept from move to move of a game.
+    corr: Box<CorrTable>,
     killers: Vec<[Pos; 2]>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
@@ -1214,7 +1243,7 @@ impl<'a> Worker<'a> {
             history: Box::new([[0; CELLS]; 2]),
             attack_history: Box::new([[0; CELLS]; 2]),
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
-            corr: vec![[0; CORR_SIZE]; 2].into_boxed_slice().try_into().unwrap(),
+            corr: new_corr_table(),
             killers: vec![[Pos::NONE; 2]; plies],
             best_changes: 0,
             q_p4: vec![Pattern4::None; plies],
@@ -1547,14 +1576,19 @@ impl<'a> Worker<'a> {
     }
 
     /// The correction-history slot for the side to move: a hash of both
-    /// sides' counts (up to three) of each combination from an open two to
-    /// an open four.
+    /// sides' counts of each combination from an open two to a four-three
+    /// (up to seven open twos and blocked threes, up to three of the rest).
+    /// An open four is a won position, handled before this.
     fn corr_index(&self, us: Color) -> usize {
         let mut h: u64 = 0;
         for c in [us, us.opponent()] {
             let counts = self.board.p4_counts(c);
-            for &n in &counts[Pattern4::LFlex2 as usize..=Pattern4::BFlex4 as usize] {
-                h = (h << 2) | n.min(3) as u64;
+            for (i, &n) in counts[Pattern4::LFlex2 as usize..=Pattern4::CBlock4Flex3 as usize]
+                .iter()
+                .enumerate()
+            {
+                let (bits, cap) = if i < 2 { (3, 7) } else { (2, 3) };
+                h = (h << bits) | n.min(cap) as u64;
             }
         }
         (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - CORR_SIZE.trailing_zeros())) as usize
@@ -1562,7 +1596,7 @@ impl<'a> Worker<'a> {
 
     /// The correction to add to the static evaluation of the side to move.
     fn correction(&self, us: Color, index: usize) -> Value {
-        self.corr[us.index()][index] as Value * self.p.corr_weight / 800
+        self.corr[us.index()][index] as Value * self.p.corr_weight / 3200
     }
 
     fn attack_history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
@@ -2187,14 +2221,16 @@ impl<'a> Worker<'a> {
         if excluded != Pos::NONE {
             return best;
         }
-        // Learn how far the evaluation was off, where the bound says so.
+        // Learn how far the evaluation was off, where the bound says so and
+        // no four of ours (a tactic, as a capture in chess) explains it.
         if self.p.corr_weight != 0
             && !in_threat
             && best.abs() < MATE_BOUND
             && !(bound == Bound::Lower && best <= raw_eval)
             && !(bound == Bound::Upper && best >= raw_eval)
+            && best_move.is_none_or(|m| self.board.p4(m, us) < Pattern4::EBlock4)
         {
-            let bonus = ((best - raw_eval) * depth).clamp(-CORR_LIMIT / 4, CORR_LIMIT / 4);
+            let bonus = ((best - raw_eval) * depth / 8).clamp(-CORR_LIMIT / 4, CORR_LIMIT / 4);
             let e = &mut self.corr[us.index()][corr_index];
             let v = *e as i32;
             *e = (v + bonus - v * bonus.abs() / CORR_LIMIT) as i16;
@@ -2373,7 +2409,9 @@ impl<'a> Worker<'a> {
         if self.p.renju_forbidden_four != 0 && us == Color::White && self.white_forbidden_four() {
             return mate_in(ply + 3);
         }
-        let mut stand = eval::evaluate(&self.board);
+        // The table keeps the uncorrected evaluation.
+        let raw_stand = eval::evaluate(&self.board);
+        let mut stand = raw_stand;
         if self.p.corr_weight != 0 && self.p.corr_qsearch != 0 {
             stand = (stand + self.correction(us, self.corr_index(us))).clamp(-MATE_BOUND + 1, MATE_BOUND - 1);
         }
@@ -2472,7 +2510,7 @@ impl<'a> Worker<'a> {
             TtEntry {
                 best_move,
                 value: value_to_tt(best, ply),
-                eval: stand,
+                eval: raw_stand,
                 depth: 0,
                 bound,
                 is_pv: false,
