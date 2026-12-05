@@ -163,6 +163,8 @@ jobs:
           chmod +x tengen-tune rapfi/pbrain-rapfi
           ./tengen-tune label --data games-${{ matrix.shard }}.txt --brain rapfi/pbrain-rapfi \
             --nodes ${{ inputs.teacher_nodes }} --out labelled-${{ matrix.shard }}.txt
+      - name: Print labels
+        run: sed 's/^/LABELLED /' labelled-${{ matrix.shard }}.txt
       - uses: actions/upload-artifact@v7
         with:
           name: labelled-${{ matrix.shard }}
