@@ -1083,11 +1083,13 @@ static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }
 const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     "",
     "",
-    // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); the
-    // move-count pruning is Rapfi's, the default, since Rapfi's ordering.
+    // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
+    // SPSA against Rapfi classical on the Gomocup renju openings moved the
+    // move-count pruning (Rapfi's table by default) to prune less deep
+    // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=5717,se_reduction=60",
+     lmr_history=6300,se_reduction=60,lmp_power=139",
     "",
     "",
 ];
@@ -2566,14 +2568,13 @@ mod tests {
     }
 
     #[test]
-    fn renju_prunes_by_move_count_as_rapfi() {
-        // Renju keeps its own tuned margins but Rapfi's move-count pruning.
+    fn renju_prunes_by_move_count_less_deep_than_rapfi() {
+        // Renju keeps its own tuned margins, Rapfi's move-count base, and a
+        // move-count growth with depth tuned against Rapfi.
         let renju = over_rule(RULE_OVERRIDES[Rule::Renju.index()], "").unwrap();
         let defaults = Params::default();
-        assert_eq!(
-            (renju.lmp_base, renju.lmp_power),
-            (defaults.lmp_base, defaults.lmp_power)
-        );
+        assert_eq!(renju.lmp_base, defaults.lmp_base);
+        assert_eq!((defaults.lmp_power, renju.lmp_power), (130, 139));
         assert_ne!(renju.rfp_margin, defaults.rfp_margin);
     }
 
