@@ -212,6 +212,9 @@ jobs:
       - name: Games
         if: always()
         run: '[ -f games.txt ] && sed "s/^/GAME /" games.txt || true'
+      - name: Print games
+        if: always()
+        run: sed 's/^/GAME /' games.txt || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
