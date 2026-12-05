@@ -613,6 +613,28 @@ pub fn evaluate(board: &Board) -> Value {
     }
 }
 
+/// For tuning tools: the three terms [`evaluate`] blends (the pattern
+/// value now and before the last move, and the threat value), for the side
+/// to move.
+#[doc(hidden)]
+pub fn raw_terms(board: &Board) -> (i32, i32, i32) {
+    terms(board, true)
+}
+
+/// For tuning tools: the evaluation [`evaluate`] reads out of the blended
+/// raw value `value`.
+#[doc(hidden)]
+pub fn read_raw(board: &Board, value: i32) -> Value {
+    let values = board.values();
+    if let Some(table) = &values.raw_values {
+        return table[(value.clamp(-RAW_LIMIT, RAW_LIMIT) + RAW_LIMIT) as usize];
+    }
+    match &values.readout {
+        Some(knots) => read_out(value, knots),
+        None => value,
+    }
+}
+
 /// The evaluation for every raw value from `-RAW_LIMIT` to `RAW_LIMIT`,
 /// `unit` millionths of a raw unit making one [`SCALE`]: Rapfi's value
 /// readout (`readout` in millionths at [`READOUT_KNOTS`], linear in between
