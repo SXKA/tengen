@@ -956,6 +956,9 @@ params! {
     /// Transposition table: an entry is kept against a non-exact one this
     /// many plies shallower from the same search.
     tt_keep_depth = 2,
+    /// Percent of the memory limit, less 32 MB for everything else, given
+    /// to the transposition table.
+    tt_memory_share = 50,
     /// Transposition table: each search of age costs a victim this many
     /// plies of worth.
     tt_age_weight = 4,

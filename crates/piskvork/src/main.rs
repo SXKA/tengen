@@ -129,7 +129,8 @@ impl Brain {
                 self.max_memory = n as u64;
                 if self.max_memory > 0 {
                     // Leave room for the board, threads and the process itself.
-                    let mb = (self.max_memory >> 20).saturating_sub(32) / 2;
+                    let share = tengen_engine::search::params().tt_memory_share.clamp(1, 100) as u64;
+                    let mb = (self.max_memory >> 20).saturating_sub(32) * share / 100;
                     self.engine.set_hash(mb.clamp(1, 1024) as usize);
                 }
             }
