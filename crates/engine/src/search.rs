@@ -546,6 +546,10 @@ struct LateMove {
     threat: bool,
     /// Continues the attack of our move two plies back (`lmr_continuous`).
     continuous: bool,
+    /// Not an attack where the table move is one (`lmr_tt_attack`).
+    tt_attack: bool,
+    /// The replies to earlier moves here failed high often (`lmr_cutoffs`).
+    cutoffs: bool,
     /// For a useless move: far from the opponent's last stone, far from our
     /// own (`useless_far`).
     far: (bool, bool),
@@ -564,6 +568,7 @@ impl Params {
         r -= (m.stat - self.lmr_stat_bias) / self.lmr_history.max(1);
         r -= m.threat as i32 * self.lmr_threat;
         r -= m.continuous as i32 * self.lmr_continuous;
+        r += m.tt_attack as i32 * self.lmr_tt_attack + m.cutoffs as i32 * self.lmr_cutoffs;
         r += self.useless_far_opponent * m.far.0 as i32 + self.useless_far_own * m.far.1 as i32;
         // In hundredths: the table unrounded when lmr_frac is on, the
         // adjustments whole plies.
@@ -729,6 +734,14 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Late move reductions: plies more for a move that is no attack when
+    /// the table move is our attack (a three or more), as Stockfish
+    /// reduces more after a capturing table move.
+    lmr_tt_attack = 0,
+    /// Late move reductions: plies more when the replies to the moves
+    /// searched before here failed high more than twice, as Stockfish's
+    /// cutoff count.
+    lmr_cutoffs = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -1168,6 +1181,10 @@ struct Worker<'a> {
     /// move, the reply that last refuted it and the combination it made.
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
     killers: Vec<[Pos; 2]>,
+    /// Fail-highs by ply, for `lmr_cutoffs`: a node clears its
+    /// grandchildren's count, so a count holds the cutoffs of the children
+    /// of the node two plies up.
+    cutoffs: Vec<i32>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
     /// The mover's combination at each quiescence move.
@@ -1202,6 +1219,7 @@ impl<'a> Worker<'a> {
             attack_history: Box::new([[0; CELLS]; 2]),
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
             killers: vec![[Pos::NONE; 2]; plies],
+            cutoffs: vec![0; plies + 2],
             best_changes: 0,
             q_p4: vec![Pattern4::None; plies],
             move_p4: vec![Pattern4::None; plies],
@@ -1549,6 +1567,9 @@ impl<'a> Worker<'a> {
         cut_node: bool,
     ) -> Value {
         self.pv[ply].clear();
+        if let Some(c) = self.cutoffs.get_mut(ply + 2) {
+            *c = 0;
+        }
         if PV {
             self.seldepth = self.seldepth.max(ply);
         }
@@ -2050,6 +2071,9 @@ impl<'a> Worker<'a> {
                         // opponent's threes as much as quiet moves.
                         threat: forced || self.board.p4(pos, us) >= Pattern4::HFlex3,
                         continuous,
+                        tt_attack: tt_move.is_some_and(|m| self.board.p4(m, us) >= Pattern4::HFlex3)
+                            && self.board.p4(pos, us) < Pattern4::HFlex3,
+                        cutoffs: self.cutoffs.get(ply + 1).is_some_and(|&c| c > 2),
                         far,
                         new_fdepth,
                     });
@@ -2081,6 +2105,9 @@ impl<'a> Worker<'a> {
                         self.update_pv(ply, pos);
                     }
                     if v >= beta {
+                        if let Some(c) = self.cutoffs.get_mut(ply) {
+                            *c += 1;
+                        }
                         // Not after a four: the reply was forced.
                         if let Some(last) = self.board.stone_of(them, 0)
                             && self.board.p4_count(them, Pattern4::AFive) == 0
@@ -2640,7 +2667,8 @@ mod tests {
     /// defaults.
     fn lmr_params(extra: &str) -> Params {
         let base = "lmr_frac=0,lmr_min=-100,lmr_cut_node=1,lmr_tt_pv=2,lmr_improving=4,lmr_threat=8,\
-lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64";
+lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,useless_far_own=64,\
+lmr_tt_attack=128,lmr_cutoffs=256";
         Params::parse(&format!("{base},{extra}")).unwrap()
     }
 
@@ -2672,6 +2700,8 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
         assert_eq!(r(&|m| m.improving = true), -4 * PLY);
         assert_eq!(r(&|m| m.threat = true), -8 * PLY);
         assert_eq!(r(&|m| m.continuous = true), -16 * PLY);
+        assert_eq!(r(&|m| m.tt_attack = true), 128 * PLY);
+        assert_eq!(r(&|m| m.cutoffs = true), 256 * PLY);
         // A killer is not reduced more for being at a cut node, and a
         // killer elsewhere is not reduced less.
         assert_eq!(r(&|m| (m.cut_node, m.killer) = (true, true)), 0);
