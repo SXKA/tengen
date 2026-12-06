@@ -729,6 +729,14 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Late move reductions: hundredths of a ply more per 100 evaluation
+    /// units the static evaluation is below alpha (from -64 to 96 units
+    /// counted), as Stockfish (29); 0: off.
+    lmr_eval_gap = 0,
+    /// Late move reductions: at expected all-nodes (neither PV nor cut),
+    /// the reduction grows by this share of itself over
+    /// `256 * depth + 286`, as Stockfish (268); 0: off.
+    lmr_all_node = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -2053,6 +2061,18 @@ impl<'a> Worker<'a> {
                         far,
                         new_fdepth,
                     });
+                    // Stockfish's: reduce more where we are behind alpha, and
+                    // at expected all-nodes.
+                    let before = r;
+                    if self.p.lmr_eval_gap != 0 && !in_threat && static_eval.abs() < MATE_BOUND {
+                        r += (alpha - static_eval).clamp(-64, 96) * self.p.lmr_eval_gap / 100;
+                    }
+                    if self.p.lmr_all_node != 0 && !PV && !cut_node {
+                        r += r.max(0) * self.p.lmr_all_node / (256 * depth + 286);
+                    }
+                    if r != before {
+                        r = r.min(new_fdepth - PLY).max(self.p.lmr_min.clamp(-PLY, 0));
+                    }
                 }
                 v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
                 if v > alpha && r > 0 {
