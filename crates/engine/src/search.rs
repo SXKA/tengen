@@ -797,6 +797,13 @@ params! {
     razor_verify = 1,
     /// Futility pruning of quiet moves: deepest depth.
     futility_depth = 3,
+    /// History pruning (Stockfish): off the PV, skip a quiet move whose
+    /// history is below `-history_prune * depth`; 0: off.
+    history_prune = 0,
+    /// 1 to raise the best value to a pruned quiet move's futility value
+    /// (static evaluation plus its margin) when below it, as Stockfish, so
+    /// that a node whose moves are all pruned fails low softly; 0: off.
+    futility_raise = 0,
     /// Futility pruning of quiet moves: base margin.
     futility_base = 118,
     /// Futility pruning of quiet moves: margin per ply.
@@ -1926,7 +1933,15 @@ impl<'a> Worker<'a> {
             if !PV && !in_threat && !tactical && best > -MATE_BOUND && move_count > 1 {
                 // Futility pruning of quiet moves near the leaves.
                 let p = &self.p;
-                if depth <= p.futility_depth && static_eval + p.futility_margin(depth, m.score) <= alpha {
+                let futility = static_eval + p.futility_margin(depth, m.score);
+                if depth <= p.futility_depth && futility <= alpha {
+                    if p.futility_raise != 0 && best < futility && futility < MATE_BOUND {
+                        best = futility;
+                    }
+                    continue;
+                }
+                // Stockfish's history pruning of quiet moves.
+                if p.history_prune != 0 && self.history[us as usize][pos.index()] < -p.history_prune * depth {
                     continue;
                 }
             }
