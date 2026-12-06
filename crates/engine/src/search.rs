@@ -729,6 +729,11 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Quiescence table entries: how many attacker moves shallower in a
+    /// VCF line (where fewer fours are tried) an entry may come from and
+    /// still answer: 0 only as deep or deeper, as Rapfi; large, any entry
+    /// (a deliberate shortcut that saves nodes).
+    qsearch_tt_slack = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -2352,7 +2357,7 @@ impl<'a> Worker<'a> {
         // for a search from nearer its start.
         let qdepth = -((qply / 2) as i32);
         if let Some(e) = tte
-            && e.depth >= qdepth
+            && e.depth >= qdepth - self.p.qsearch_tt_slack
         {
             let v = value_from_tt(e.value, ply);
             let fits = match e.bound {
