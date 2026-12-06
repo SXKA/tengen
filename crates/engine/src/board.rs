@@ -440,6 +440,8 @@ pub struct Board {
     /// Evaluation tables for the rule.
     values: &'static eval::CellValues,
     walls_placed: usize,
+    /// Passes (null moves) in `history`, which hold no stone.
+    passes: usize,
     history: Vec<Undo>,
     /// Cells as they were before the moves in `history` changed them, so
     /// undoing a move copies them back instead of recomputing patterns.
@@ -496,6 +498,7 @@ impl Board {
             renju: rule == Rule::Renju,
             values: eval::CellValues::for_rule(rule),
             walls_placed: 0,
+            passes: 0,
             history: Vec::with_capacity(size * size),
             journal: Vec::with_capacity(40 * size * size),
             area: Area::empty(),
@@ -656,7 +659,7 @@ impl Board {
     /// Whether every cell is occupied.
     #[inline]
     pub fn is_full(&self) -> bool {
-        self.history.len() + self.walls_placed == self.size * self.size
+        self.history.len() - self.passes + self.walls_placed == self.size * self.size
     }
 
     /// Pattern a stone of `color` would form on `pos` along `dir`.
@@ -1057,6 +1060,7 @@ impl Board {
     /// [`Board::undo_pass`].
     pub fn pass(&mut self) {
         self.history.push(self.undo_record(Pos::NONE));
+        self.passes += 1;
         self.hash ^= zobrist().side;
     }
 
@@ -1064,6 +1068,7 @@ impl Board {
     pub fn undo_pass(&mut self) {
         let undo = self.history.pop().expect("no pass to undo");
         debug_assert_eq!(undo.pos, Pos::NONE);
+        self.passes -= 1;
         self.hash ^= zobrist().side;
     }
 
@@ -1880,6 +1885,22 @@ pub(crate) mod tests {
         assert_eq!(board.five_point(Color::Black), Some(Pos::new(4, 7)));
         let free = position(Rule::Freestyle, &[(3, 7), (4, 7), (5, 7), (6, 7)], &[(2, 7), (8, 7)]);
         assert_eq!(free.p4(Pos::new(7, 7), Color::Black), Pattern4::AFive);
+    }
+
+    #[test]
+    fn a_pass_fills_no_cell() {
+        // A board with one empty cell is not full after a pass.
+        let mut board = Board::new(15);
+        let cells: Vec<Pos> = (0..15).flat_map(|x| (0..15).map(move |y| Pos::new(x, y))).collect();
+        for &pos in &cells[..cells.len() - 1] {
+            board.place_wall(pos);
+        }
+        assert!(!board.is_full());
+        board.pass();
+        assert!(!board.is_full());
+        board.undo_pass();
+        board.play(cells[cells.len() - 1]);
+        assert!(board.is_full());
     }
 
     #[test]
