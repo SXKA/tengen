@@ -847,6 +847,10 @@ params! {
     counter_bonus = 54,
     /// Move ordering: attack history divided by this.
     attack_history_div = 115,
+    /// Offset history (a continuation history by shape): moves are ordered
+    /// by how well a move at the same offset from the opponent's last move
+    /// and from our own last move did, divided by this (0: off).
+    offset_history_div = 0,
     /// Move ordering: quiet history divided by this.
     history_div = 272,
     /// Late move pruning: exponent of the depth, in hundredths.
@@ -1151,6 +1155,14 @@ pub fn set_params_text(text: &str) -> Result<(), String> {
 
 const NODE_CHECK: u64 = 1024;
 
+/// Offsets from -14 to 14 in each direction, in a 29 x 29 square.
+const OFFSETS: usize = 29 * 29;
+
+/// The index of `pos`'s offset from `from`, for the offset history.
+fn offset_index(from: Pos, pos: Pos) -> usize {
+    (pos.x() + 14 - from.x()) * 29 + (pos.y() + 14 - from.y())
+}
+
 /// One search thread.
 struct Worker<'a> {
     shared: &'a Shared,
@@ -1167,6 +1179,9 @@ struct Worker<'a> {
     /// Rapfi's counter moves: by the color and cell of the opponent's last
     /// move, the reply that last refuted it and the combination it made.
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
+    /// Offset history: by color, then from the opponent's last move (0) or
+    /// our own (1), then by offset.
+    offset_history: Box<[[[i32; OFFSETS]; 2]; 2]>,
     killers: Vec<[Pos; 2]>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
@@ -1201,6 +1216,7 @@ impl<'a> Worker<'a> {
             history: Box::new([[0; CELLS]; 2]),
             attack_history: Box::new([[0; CELLS]; 2]),
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
+            offset_history: Box::new([[[0; OFFSETS]; 2]; 2]),
             killers: vec![[Pos::NONE; 2]; plies],
             best_changes: 0,
             q_p4: vec![Pattern4::None; plies],
@@ -1530,11 +1546,45 @@ impl<'a> Worker<'a> {
     fn history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
         let h = &mut self.history[color][pos.index()];
         *h = gravity(*h, bonus, self.p.history_max);
+        self.offset_history_update(color, pos, bonus);
     }
 
     fn attack_history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
         let h = &mut self.attack_history[color][pos.index()];
         *h = gravity(*h, bonus, self.p.history_max);
+        self.offset_history_update(color, pos, bonus);
+    }
+
+    /// The last moves of the opponent and of `color`, as offset-history
+    /// anchors.
+    fn offset_anchors(&self, color: usize) -> [Option<Pos>; 2] {
+        let us = if color == Color::Black as usize {
+            Color::Black
+        } else {
+            Color::White
+        };
+        [self.board.stone_of(us.opponent(), 0), self.board.stone_of(us, 0)]
+    }
+
+    fn offset_history_update(&mut self, color: usize, pos: Pos, bonus: i32) {
+        if self.p.offset_history_div == 0 {
+            return;
+        }
+        for (k, anchor) in self.offset_anchors(color).into_iter().enumerate() {
+            if let Some(from) = anchor {
+                let h = &mut self.offset_history[color][k][offset_index(from, pos)];
+                *h = gravity(*h, bonus, self.p.history_max);
+            }
+        }
+    }
+
+    /// The offset history's say on `pos` for `color`.
+    fn offset_score(&self, color: usize, anchors: &[Option<Pos>; 2], pos: Pos) -> i32 {
+        anchors
+            .iter()
+            .enumerate()
+            .filter_map(|(k, a)| a.map(|from| self.offset_history[color][k][offset_index(from, pos)]))
+            .sum()
     }
 
     /// `fdepth` is the depth left in hundredths of a ply, so that reductions
@@ -1810,10 +1860,14 @@ impl<'a> Worker<'a> {
             .map_or((Pos::NONE, Pattern4::None), |last| {
                 self.counters[them as usize][last.index()]
             });
+        let anchors = self.offset_anchors(us as usize);
         for m in list.iter_mut() {
             if Some(m.pos) == tt_move {
                 m.score = i32::MAX;
             } else {
+                if self.p.offset_history_div != 0 {
+                    m.score += self.offset_score(us as usize, &anchors, m.pos) / self.p.offset_history_div;
+                }
                 if killers.contains(&m.pos) {
                     m.score += self.p.killer_bonus;
                 }
