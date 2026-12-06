@@ -729,6 +729,9 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// 1 to count a node whose static evaluation is already at beta as
+    /// improving, as Stockfish; 0: only by the evaluation two plies up.
+    improving_beta = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -1680,7 +1683,9 @@ impl<'a> Worker<'a> {
         } else {
             static_eval
         };
-        let improving = !in_threat && ply >= 2 && static_eval > self.evals[ply - 2];
+        let improving = !in_threat
+            && ((ply >= 2 && static_eval > self.evals[ply - 2])
+                || (self.p.improving_beta != 0 && static_eval.abs() < MATE_BOUND && static_eval >= beta));
 
         // Rapfi's better estimate: the table value when its bound says the
         // position is at least (or at most) that.
