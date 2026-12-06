@@ -1198,6 +1198,9 @@ struct Worker<'a> {
     /// The reduction, in hundredths of a ply, of the move into each ply's
     /// node when late move reductions searched it (else 0).
     prior_r: Vec<i32>,
+    /// Whether each ply's node was under threat (the opponent had a four
+    /// or more), so its static evaluation is not one.
+    threat_at: Vec<bool>,
     /// The search parameters, copied for quick access.
     p: Params,
     pv: Vec<Vec<Pos>>,
@@ -1229,6 +1232,7 @@ impl<'a> Worker<'a> {
             p,
             evals: vec![0; plies],
             prior_r: vec![0; plies + 2],
+            threat_at: vec![false; plies + 2],
             pv: (0..plies).map(|_| Vec::with_capacity(32)).collect(),
             lists: (0..plies).map(|_| Vec::with_capacity(128)).collect(),
             root_moves: Vec::new(),
@@ -1696,7 +1700,14 @@ impl<'a> Worker<'a> {
             static_eval
         };
         let improving = !in_threat && ply >= 2 && static_eval > self.evals[ply - 2];
-        let parent_eval = ply.checked_sub(1).map(|p| self.evals[p]).filter(|v| v.abs() < INFINITE);
+        self.threat_at[ply] = in_threat;
+        // The parent's own static evaluation: none after a null move or
+        // when the parent was under threat, as Stockfish's in-check.
+        let parent_eval = ply
+            .checked_sub(1)
+            .filter(|&p| !self.threat_at[p] && self.board.recent_move(0).is_some_and(|m| m != Pos::NONE))
+            .map(|p| self.evals[p])
+            .filter(|v| v.abs() < INFINITE);
         // Stockfish's quiet move ordering by evaluation difference: the
         // opponent's last quiet move learns from what it did to our
         // evaluation.
