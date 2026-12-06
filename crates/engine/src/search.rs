@@ -2143,7 +2143,8 @@ impl<'a> Worker<'a> {
         // Stockfish's: a fail-high value pulled toward beta, more so when
         // shallow.
         if self.p.fh_blend != 0 && best >= beta && best.abs() < MATE_BOUND && alpha.abs() < MATE_BOUND {
-            best = (best * depth + beta) / (depth + 1);
+            let d = depth.max(1);
+            best = (best * d + beta) / (d + 1);
         }
         // Stockfish's: the opponent's last quiet move made us fail low, so
         // it was good for them.
