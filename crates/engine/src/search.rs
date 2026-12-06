@@ -1182,8 +1182,9 @@ struct Worker<'a> {
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
     killers: Vec<[Pos; 2]>,
     /// Fail-highs by ply, for `lmr_cutoffs`: a node clears its
-    /// grandchildren's count, so a count holds the cutoffs of the children
-    /// of the node two plies up.
+    /// grandchildren's count, so a node reads in its children's count the
+    /// cutoffs of all the grandchildren of the node one ply up (its
+    /// children and its siblings' children).
     cutoffs: Vec<i32>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
@@ -1467,6 +1468,11 @@ impl<'a> Worker<'a> {
 
     fn search_root(&mut self, mut alpha: Value, beta: Value, depth: i32) -> Value {
         let mut best = -INFINITE;
+        // The root is ply 0: clear its grandchildren's cutoff count, as a
+        // node in search does for its own.
+        if let Some(c) = self.cutoffs.get_mut(2) {
+            *c = 0;
+        }
         for i in 0..self.root_moves.len() {
             let pos = self.root_moves[i].pos;
             let us = self.board.side_to_move();
@@ -1825,6 +1831,8 @@ impl<'a> Worker<'a> {
             return mated_in(ply + 1);
         }
         let killers = self.killers[ply];
+        // Taken before any move is played: our table move is an attack.
+        let tt_attack = tt_move.is_some_and(|m| self.board.p4(m, us) >= Pattern4::HFlex3);
         let counter = self
             .board
             .stone_of(them, 0)
@@ -2071,8 +2079,7 @@ impl<'a> Worker<'a> {
                         // opponent's threes as much as quiet moves.
                         threat: forced || self.board.p4(pos, us) >= Pattern4::HFlex3,
                         continuous,
-                        tt_attack: tt_move.is_some_and(|m| self.board.p4(m, us) >= Pattern4::HFlex3)
-                            && self.board.p4(pos, us) < Pattern4::HFlex3,
+                        tt_attack: tt_attack && self.board.p4(pos, us) < Pattern4::HFlex3,
                         cutoffs: self.cutoffs.get(ply + 1).is_some_and(|&c| c > 2),
                         far,
                         new_fdepth,
