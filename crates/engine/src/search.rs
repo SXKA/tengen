@@ -1363,12 +1363,11 @@ impl<'a> Worker<'a> {
             };
 
             if self.stopped() {
-                // A partial iteration only counts if its first move, the
-                // previous best, was searched and something beat it.
-                if self.root_moves[0].value > -INFINITE
-                    && self.root_moves[0].pos != best.pos
-                    && self.root_moves[0].value > value
-                {
+                // As Rapfi, a partial iteration's best searched move counts:
+                // the previous best is searched first, so another move only
+                // leads by beating its value in this iteration (or its fail
+                // low).
+                if self.root_moves[0].value > -INFINITE {
                     best = self.root_moves[0].clone();
                     value = best.value;
                 }
@@ -1449,6 +1448,11 @@ impl<'a> Worker<'a> {
 
     fn search_root(&mut self, mut alpha: Value, beta: Value, depth: i32) -> Value {
         let mut best = -INFINITE;
+        // Values are this attempt's only, so a stop leaves the moves not yet
+        // searched behind those that were.
+        for rm in self.root_moves.iter_mut() {
+            rm.value = -INFINITE;
+        }
         for i in 0..self.root_moves.len() {
             let pos = self.root_moves[i].pos;
             let us = self.board.side_to_move();
