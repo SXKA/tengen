@@ -2334,8 +2334,12 @@ impl<'a> Worker<'a> {
         }
         let key = board.hash();
         let tte = self.shared.tt.probe(key);
+        // As Rapfi's VCF depth, a ply less every attacker move: an entry
+        // made deeper in a line, where fewer fours are tried, does not stand
+        // for a search from nearer its start.
+        let qdepth = -((qply / 2) as i32);
         if let Some(e) = tte
-            && e.depth >= 0
+            && e.depth >= qdepth
         {
             let v = value_from_tt(e.value, ply);
             let fits = match e.bound {
@@ -2414,7 +2418,7 @@ impl<'a> Worker<'a> {
                 best_move,
                 value: value_to_tt(best, ply),
                 eval: stand,
-                depth: 0,
+                depth: qdepth,
                 bound,
                 is_pv: false,
             },
