@@ -729,6 +729,13 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// 1 to pull a fail-high value toward beta by depth, as Stockfish:
+    /// `(best * depth + beta) / (depth + 1)`; 0: off.
+    fh_blend = 0,
+    /// History for the opponent's last quiet move when it made this node
+    /// fail low, per ply of depth up to 8 (Stockfish's prior quiet move
+    /// bonus); 0: off.
+    prior_fail_low = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -2132,6 +2139,23 @@ impl<'a> Worker<'a> {
             }
         }
         self.lists[ply] = list;
+
+        // Stockfish's: a fail-high value pulled toward beta, more so when
+        // shallow.
+        if self.p.fh_blend != 0 && best >= beta && best.abs() < MATE_BOUND && alpha.abs() < MATE_BOUND {
+            best = (best * depth + beta) / (depth + 1);
+        }
+        // Stockfish's: the opponent's last quiet move made us fail low, so
+        // it was good for them.
+        if self.p.prior_fail_low != 0
+            && excluded == Pos::NONE
+            && best <= original_alpha
+            && ply >= 1
+            && self.move_p4[ply - 1] < Pattern4::HFlex3
+            && let Some(prev) = self.board.recent_move(0).filter(|&m| m != Pos::NONE)
+        {
+            self.history_update(them as usize, prev, self.p.prior_fail_low * depth.min(8));
+        }
 
         let bound = if best >= beta {
             Bound::Lower
