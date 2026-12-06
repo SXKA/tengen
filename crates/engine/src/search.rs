@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
-use crate::board::{Board, CELLS, Color, Pos};
+use crate::board::{Board, CELLS, Color, MAX_SIZE, Pos};
 use crate::eval::{self, Value};
 use crate::movegen::{self, Gen, ScoredMove};
 use crate::pattern::Pattern4;
@@ -1155,12 +1155,13 @@ pub fn set_params_text(text: &str) -> Result<(), String> {
 
 const NODE_CHECK: u64 = 1024;
 
-/// Offsets from -14 to 14 in each direction, in a 29 x 29 square.
-const OFFSETS: usize = 29 * 29;
+/// Offsets on the largest board, in each direction.
+const OFFSET_SPAN: usize = 2 * MAX_SIZE - 1;
+const OFFSETS: usize = OFFSET_SPAN * OFFSET_SPAN;
 
 /// The index of `pos`'s offset from `from`, for the offset history.
 fn offset_index(from: Pos, pos: Pos) -> usize {
-    (pos.x() + 14 - from.x()) * 29 + (pos.y() + 14 - from.y())
+    (pos.x() + MAX_SIZE - 1 - from.x()) * OFFSET_SPAN + (pos.y() + MAX_SIZE - 1 - from.y())
 }
 
 /// One search thread.
@@ -1180,7 +1181,7 @@ struct Worker<'a> {
     /// move, the reply that last refuted it and the combination it made.
     counters: Box<[[(Pos, Pattern4); CELLS]; 2]>,
     /// Offset history: by color, then from the opponent's last move (0) or
-    /// our own (1), then by offset.
+    /// our own (1), then by offset (on boards up to the largest).
     offset_history: Box<[[[i32; OFFSETS]; 2]; 2]>,
     killers: Vec<[Pos; 2]>,
     /// Root moves that beat the first one, since the time check last read it.
@@ -1860,7 +1861,11 @@ impl<'a> Worker<'a> {
             .map_or((Pos::NONE, Pattern4::None), |last| {
                 self.counters[them as usize][last.index()]
             });
-        let anchors = self.offset_anchors(us as usize);
+        let anchors = if self.p.offset_history_div != 0 {
+            self.offset_anchors(us as usize)
+        } else {
+            [None, None]
+        };
         for m in list.iter_mut() {
             if Some(m.pos) == tt_move {
                 m.score = i32::MAX;
