@@ -729,6 +729,22 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Hindsight depth adjustment (Stockfish): 1 to search a node a ply
+    /// deeper when the move into it was reduced at least `hindsight_ext_r`
+    /// plies and the opponent's position did not worsen, and a ply
+    /// shallower when it was reduced at least `hindsight_red_r` plies and
+    /// the two static evaluations sum above `hindsight_margin`; 0: off.
+    hindsight = 0,
+    /// See `hindsight`.
+    hindsight_ext_r = 3,
+    /// See `hindsight`.
+    hindsight_red_r = 2,
+    /// See `hindsight`.
+    hindsight_margin = 166,
+    /// Quiet move ordering by evaluation difference (Stockfish): how much
+    /// the opponent's last quiet move gains in history per unit of what it
+    /// changed the static evaluation by (clamped); 0: off.
+    eval_diff_history = 0,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -1179,6 +1195,9 @@ struct Worker<'a> {
     /// Double extensions taken on the path to each ply.
     double_ext: Vec<i32>,
     evals: Vec<Value>,
+    /// The reduction, in hundredths of a ply, of the move into each ply's
+    /// node when late move reductions searched it (else 0).
+    prior_r: Vec<i32>,
     /// The search parameters, copied for quick access.
     p: Params,
     pv: Vec<Vec<Pos>>,
@@ -1209,6 +1228,7 @@ impl<'a> Worker<'a> {
             double_ext: vec![0; plies],
             p,
             evals: vec![0; plies],
+            prior_r: vec![0; plies + 2],
             pv: (0..plies).map(|_| Vec::with_capacity(32)).collect(),
             lists: (0..plies).map(|_| Vec::with_capacity(128)).collect(),
             root_moves: Vec::new(),
@@ -1676,6 +1696,39 @@ impl<'a> Worker<'a> {
             static_eval
         };
         let improving = !in_threat && ply >= 2 && static_eval > self.evals[ply - 2];
+        let parent_eval = ply.checked_sub(1).map(|p| self.evals[p]).filter(|v| v.abs() < INFINITE);
+        // Stockfish's quiet move ordering by evaluation difference: the
+        // opponent's last quiet move learns from what it did to our
+        // evaluation.
+        if self.p.eval_diff_history != 0
+            && !in_threat
+            && excluded == Pos::NONE
+            && let Some(parent) = parent_eval
+            && self.move_p4[ply - 1] < Pattern4::HFlex3
+            && let Some(prev) = self.board.stone_of(them, 0)
+        {
+            let diff = (-(parent + self.evals[ply])).clamp(-191, 177) + 60;
+            self.history_update(them as usize, prev, diff * self.p.eval_diff_history);
+        }
+        // Stockfish's hindsight depth adjustment, by the reduction of the
+        // move into this node.
+        let (fdepth, depth) = match parent_eval {
+            Some(parent) if self.p.hindsight != 0 && !in_threat && excluded == Pos::NONE => {
+                let prior = self.prior_r.get(ply).copied().unwrap_or(0);
+                let mut f = fdepth;
+                if prior >= self.p.hindsight_ext_r * PLY && self.evals[ply] <= -parent {
+                    f += PLY;
+                }
+                if prior >= self.p.hindsight_red_r * PLY
+                    && depth >= 2
+                    && self.evals[ply] + parent > self.p.hindsight_margin
+                {
+                    f -= PLY;
+                }
+                (f, (f / PLY).max(1))
+            }
+            _ => (fdepth, depth),
+        };
 
         // Rapfi's better estimate: the table value when its bound says the
         // position is at least (or at most) that.
@@ -2054,7 +2107,9 @@ impl<'a> Worker<'a> {
                         new_fdepth,
                     });
                 }
+                self.prior_r[ply + 1] = r;
                 v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
+                self.prior_r[ply + 1] = 0;
                 if v > alpha && r > 0 {
                     let full = self
                         .p
