@@ -1693,9 +1693,14 @@ impl<'a> Worker<'a> {
             _ => static_eval,
         };
         if !PV && !in_threat && excluded == Pos::NONE && static_eval.abs() < MATE_BOUND {
-            // Reverse futility: far above beta with shallow depth left.
+            // Reverse futility: far above beta with shallow depth left (not
+            // when beta is a loss: any evaluation clears it, as Rapfi
+            // guards).
             let p = &self.p;
-            if depth <= p.rfp_depth && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta {
+            if depth <= p.rfp_depth
+                && beta > -MATE_BOUND
+                && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta
+            {
                 return static_eval;
             }
             // Razoring: far below alpha, and no forcing win changes that.
@@ -1718,6 +1723,7 @@ impl<'a> Worker<'a> {
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
                 self.move_p4[ply] = Pattern4::None;
+                self.double_ext[ply + 1] = self.double_ext[ply];
                 self.board.pass();
                 let v = -self.search::<false>(-beta, -beta + 1, fdepth - r * PLY, ply + 1, !cut_node);
                 self.board.undo_pass();
@@ -1738,6 +1744,7 @@ impl<'a> Worker<'a> {
                     let shallow = (depth - 1 - p.probcut_reduction).max(0);
                     for m in list.iter() {
                         self.move_p4[ply] = self.board.p4(m.pos, us);
+                        self.double_ext[ply + 1] = self.double_ext[ply];
                         self.board.play(m.pos);
                         let v = -self.search::<false>(-probe_beta, -probe_beta + 1, shallow * PLY, ply + 1, !cut_node);
                         self.board.undo();
@@ -2307,6 +2314,7 @@ impl<'a> Worker<'a> {
             if us == Color::Black && self.board.is_forbidden(block) {
                 return mated_in(ply + 2);
             }
+            self.q_p4[ply] = self.board.p4(block, us);
             self.shared.tt.prefetch(self.board.hash_after(block));
             self.board.play(block);
             let v = -self.qsearch(-beta, -alpha, ply + 1, qply + 1);
