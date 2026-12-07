@@ -1091,7 +1091,11 @@ static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }
 /// parameters per rule). Empty: every rule plays with the defaults.
 const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     "",
-    "",
+    // Against Rapfi classical in standard (1000 games a book at 1 s),
+    // Tengen's own IIR and threat-node evaluations scored +24.0 over the
+    // defaults on the balanced openings and -0.7 on the Gomocup ones
+    // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
+    "threat_eval=0,iir_rapfi=0",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
@@ -2591,6 +2595,20 @@ mod tests {
                 assert!(h.abs() <= max.max(1), "{bonus} {max}: {h}");
             }
         }
+    }
+
+    #[test]
+    fn standard_uses_tengens_iir_and_threat_evaluations() {
+        // Standard turns off Rapfi's IIR and threat-node evaluations and
+        // keeps every other default.
+        let standard = over_rule(RULE_OVERRIDES[Rule::Standard.index()], "").unwrap();
+        let defaults = Params::default();
+        assert_eq!((defaults.threat_eval, standard.threat_eval), (1, 0));
+        assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
+        let reset = over_rule(RULE_OVERRIDES[Rule::Standard.index()], "threat_eval=1,iir_rapfi=1");
+        assert_eq!(reset.unwrap(), defaults);
+        let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
+        assert_eq!(freestyle, defaults);
     }
 
     #[test]
