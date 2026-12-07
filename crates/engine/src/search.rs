@@ -729,11 +729,15 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
-    /// Quiescence table entries: how many attacker moves shallower in a
-    /// VCF line (where fewer fours are tried) an entry may come from and
-    /// still answer: 0 only as deep or deeper, as Rapfi; large, any entry
-    /// (a deliberate shortcut that saves nodes).
-    qsearch_tt_slack = 0,
+    /// Quiescence table entries: how many VCF depths (a depth every two
+    /// quiescence plies, as Rapfi's VCF depth) deeper in a line an entry may
+    /// come from and still answer. Plain fours are only cut from the fifth
+    /// quiescence ply (`qsearch_plain_fours`), so VCF depths 0 and -1 try
+    /// the same fours, and 1 lets the start of a line use entries made a
+    /// depth in, which Rapfi's rule (0) searches again; deeper in, it also
+    /// takes entries from the first depth with cut fours. +18.5 +- 8.7 Elo
+    /// at 1 s over 0; any entry (as before #176) +6.5 +- 8.8.
+    qsearch_tt_slack = 1,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
