@@ -968,6 +968,11 @@ params! {
     root_unstable_less = 0,
     /// See `root_unstable_less`.
     root_unstable_min = 100,
+    /// Root late move reductions this many plies less again while the last
+    /// iteration's value is below minus `root_worse_margin`.
+    root_worse_less = 0,
+    /// See `root_worse_less`.
+    root_worse_margin = 100,
     /// Transposition table: an entry is kept against a non-exact one this
     /// many plies shallower from the same search.
     tt_keep_depth = 2,
@@ -1191,6 +1196,8 @@ struct Worker<'a> {
     best_changes: u32,
     /// The best move has changed lately (`root_unstable_less`).
     root_unstable: bool,
+    /// The last iteration's value is low (`root_worse_less`).
+    root_worse: bool,
     /// The mover's combination at each quiescence move.
     q_p4: Vec<Pattern4>,
     /// The mover's combination at each move of the main search.
@@ -1225,6 +1232,7 @@ impl<'a> Worker<'a> {
             killers: vec![[Pos::NONE; 2]; plies],
             best_changes: 0,
             root_unstable: false,
+            root_worse: false,
             q_p4: vec![Pattern4::None; plies],
             move_p4: vec![Pattern4::None; plies],
             excluded: vec![Pos::NONE; plies],
@@ -1356,6 +1364,7 @@ impl<'a> Worker<'a> {
             self.seldepth = 0;
             total_changes *= scaled(self.p.time_changes_decay, 1000.0);
             self.root_unstable = total_changes * 100.0 >= self.p.root_unstable_min as f64;
+            self.root_worse = depth > 1 && value < -self.p.root_worse_margin;
 
             // At least one point, so the window widens on a fail.
             let mut delta = self.p.aspiration.max(1);
@@ -1492,7 +1501,8 @@ impl<'a> Worker<'a> {
                 let r = if depth >= self.p.root_lmr_depth && i >= self.p.root_lmr_moves.max(0) as usize && !tactical {
                     (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32
                         - self.p.root_lmr_less
-                        - self.root_unstable as i32 * self.p.root_unstable_less)
+                        - self.root_unstable as i32 * self.p.root_unstable_less
+                        - self.root_worse as i32 * self.p.root_worse_less)
                         .min(depth - 2)
                         .max(0)
                 } else {
