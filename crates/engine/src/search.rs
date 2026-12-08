@@ -962,6 +962,12 @@ params! {
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
     root_lmr_less = 1,
+    /// Root late move reductions this many plies less again while the best
+    /// move is unstable: its decayed changes (`time_changes_decay`) reach
+    /// `root_unstable_min` hundredths.
+    root_unstable_less = 0,
+    /// See `root_unstable_less`.
+    root_unstable_min = 100,
     /// Transposition table: an entry is kept against a non-exact one this
     /// many plies shallower from the same search.
     tt_keep_depth = 2,
@@ -1183,6 +1189,8 @@ struct Worker<'a> {
     killers: Vec<[Pos; 2]>,
     /// Root moves that beat the first one, since the time check last read it.
     best_changes: u32,
+    /// The best move has changed lately (`root_unstable_less`).
+    root_unstable: bool,
     /// The mover's combination at each quiescence move.
     q_p4: Vec<Pattern4>,
     /// The mover's combination at each move of the main search.
@@ -1216,6 +1224,7 @@ impl<'a> Worker<'a> {
             counters: Box::new([[(Pos::NONE, Pattern4::None); CELLS]; 2]),
             killers: vec![[Pos::NONE; 2]; plies],
             best_changes: 0,
+            root_unstable: false,
             q_p4: vec![Pattern4::None; plies],
             move_p4: vec![Pattern4::None; plies],
             excluded: vec![Pos::NONE; plies],
@@ -1346,6 +1355,7 @@ impl<'a> Worker<'a> {
             self.root_depth = search_depth;
             self.seldepth = 0;
             total_changes *= scaled(self.p.time_changes_decay, 1000.0);
+            self.root_unstable = total_changes * 100.0 >= self.p.root_unstable_min as f64;
 
             // At least one point, so the window widens on a fail.
             let mut delta = self.p.aspiration.max(1);
@@ -1480,7 +1490,9 @@ impl<'a> Worker<'a> {
                 -self.search::<true>(-beta, -alpha, (depth - 1) * PLY, 1, false)
             } else {
                 let r = if depth >= self.p.root_lmr_depth && i >= self.p.root_lmr_moves.max(0) as usize && !tactical {
-                    (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32 - self.p.root_lmr_less)
+                    (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32
+                        - self.p.root_lmr_less
+                        - self.root_unstable as i32 * self.p.root_unstable_less)
                         .min(depth - 2)
                         .max(0)
                 } else {
