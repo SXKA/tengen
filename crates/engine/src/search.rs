@@ -958,6 +958,13 @@ params! {
     /// Facing an open three with no depth left: a ply of search (1), or
     /// quiescence and its evaluation as in Rapfi (0).
     threat_horizon = 0,
+    /// Off the PV, facing an open three with less than this many hundredths
+    /// of a ply left: quiescence, as Rapfi's razoring does (260), or none
+    /// (0).
+    threat_razor_depth = 0,
+    /// With less than a ply left, prune by move count after the first move
+    /// as Rapfi does (1), or as at depth 1 (0).
+    subply_lmp = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1710,6 +1717,19 @@ impl<'a> Worker<'a> {
             }
             _ => static_eval,
         };
+        // Shallow and off the PV, facing an open three (no five): Rapfi has
+        // no evaluation there, so its razoring always drops into the VCF
+        // search, which leaves the defences to the evaluation as at the
+        // horizon (`threat_horizon`).
+        if !PV
+            && in_threat
+            && opp_fives == 0
+            && excluded == Pos::NONE
+            && fdepth < self.p.threat_razor_depth
+            && (alpha < MATE_BOUND || tte.is_none())
+        {
+            return self.qsearch(alpha, alpha + 1, ply, 0);
+        }
         if !PV && !in_threat && excluded == Pos::NONE && static_eval.abs() < MATE_BOUND {
             // Reverse futility: far above beta with shallow depth left (not
             // when beta is a loss: any evaluation clears it, as Rapfi
@@ -1872,7 +1892,13 @@ impl<'a> Worker<'a> {
         let mut attack_count = 0;
         // Rapfi's move-count pruning: the limit grows as depth^1.3, so it
         // keeps pruning at every depth, not only near the leaves.
-        let lmp_limit = self.p.lmp_limit(depth, improving, in_threat);
+        // Less than a ply left: Rapfi's move count limit is 0 there (its
+        // table starts at depth 0), so only the first move is searched.
+        let lmp_limit = if fdepth < PLY && self.p.subply_lmp != 0 {
+            0
+        } else {
+            self.p.lmp_limit(depth, improving, in_threat)
+        };
         // Fail-high reduction: a cut node whose static evaluation is far
         // above beta will most likely fail high anyway, so quiet moves are
         // searched a ply shallower.
