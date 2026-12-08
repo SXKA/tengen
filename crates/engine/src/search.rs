@@ -962,6 +962,11 @@ params! {
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
     root_lmr_less = 1,
+    /// Root late move reductions as at a PV node of the search, as Rapfi
+    /// reduces its root moves (1): the history, the table move's PV and
+    /// the deeper or shallower re-search count; or the table alone and a
+    /// re-search at full depth (0). Either way `root_lmr_less` plies less.
+    root_lmr_pv = 0,
     /// Transposition table: an entry is kept against a non-exact one this
     /// many plies shallower from the same search.
     tt_keep_depth = 2,
@@ -1479,21 +1484,55 @@ impl<'a> Worker<'a> {
             let v = if i == 0 {
                 -self.search::<true>(-beta, -alpha, (depth - 1) * PLY, 1, false)
             } else {
-                let r = if depth >= self.p.root_lmr_depth && i >= self.p.root_lmr_moves.max(0) as usize && !tactical {
-                    (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32 - self.p.root_lmr_less)
-                        .min(depth - 2)
-                        .max(0)
+                let reduce = depth >= self.p.root_lmr_depth && i >= self.p.root_lmr_moves.max(0) as usize && !tactical;
+                let new_fdepth = (depth - 1) * PLY;
+                if self.p.root_lmr_pv != 0 {
+                    // As a PV node of the search reduces its late moves.
+                    let r = if reduce {
+                        let (d, m) = (depth.min(63) as usize, (i + 1).min(63));
+                        self.p
+                            .lmr(&LateMove {
+                                table: reductions(self.board.rule())[d][m] as i32,
+                                table_frac: reductions_frac(self.board.rule())[d][m],
+                                tt_pv: true,
+                                stat: self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
+                                    + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024,
+                                new_fdepth,
+                                ..LateMove::default()
+                            })
+                            .saturating_sub(self.p.root_lmr_less * PLY)
+                            .max(0)
+                    } else {
+                        0
+                    };
+                    let mut v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, 1, true);
+                    if v > alpha && r > 0 && !self.stopped() {
+                        let full = self.p.lmr_research(v - alpha, v - best, r, new_fdepth, true);
+                        if full > new_fdepth - r {
+                            v = -self.search::<false>(-alpha - 1, -alpha, full, 1, false);
+                        }
+                    }
+                    if v > alpha && !self.stopped() {
+                        v = -self.search::<true>(-beta, -alpha, new_fdepth, 1, false);
+                    }
+                    v
                 } else {
-                    0
-                };
-                let mut v = -self.search::<false>(-alpha - 1, -alpha, (depth - 1 - r) * PLY, 1, true);
-                if v > alpha && r > 0 && !self.stopped() {
-                    v = -self.search::<false>(-alpha - 1, -alpha, (depth - 1) * PLY, 1, false);
+                    let r = if reduce {
+                        (reductions(self.board.rule())[depth.min(63) as usize][i.min(63)] as i32 - self.p.root_lmr_less)
+                            .min(depth - 2)
+                            .max(0)
+                    } else {
+                        0
+                    };
+                    let mut v = -self.search::<false>(-alpha - 1, -alpha, (depth - 1 - r) * PLY, 1, true);
+                    if v > alpha && r > 0 && !self.stopped() {
+                        v = -self.search::<false>(-alpha - 1, -alpha, (depth - 1) * PLY, 1, false);
+                    }
+                    if v > alpha && !self.stopped() {
+                        v = -self.search::<true>(-beta, -alpha, (depth - 1) * PLY, 1, false);
+                    }
+                    v
                 }
-                if v > alpha && !self.stopped() {
-                    v = -self.search::<true>(-beta, -alpha, (depth - 1) * PLY, 1, false);
-                }
-                v
             };
             self.board.undo();
             if self.stopped() {
