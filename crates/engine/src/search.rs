@@ -965,6 +965,9 @@ params! {
     /// With less than a ply left, prune by move count after the first move
     /// as Rapfi does (1), or as at depth 1 (0).
     subply_lmp = 0,
+    /// Learn history from a best move that raised alpha without a cutoff,
+    /// as Rapfi does (1), or only at cutoffs (0).
+    history_on_alpha = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -2183,6 +2186,37 @@ impl<'a> Worker<'a> {
             }
         }
         self.lists[ply] = list;
+
+        // A best move that raised alpha without a cutoff (a PV node) learns
+        // history as at a cutoff, as Rapfi updates its statistics whenever
+        // it has a best move.
+        if self.p.history_on_alpha != 0
+            && best < beta
+            && let Some(pos) = best_move
+            && !self.stopped()
+        {
+            if let Some(last) = self.board.stone_of(them, 0)
+                && self.board.p4_count(them, Pattern4::AFive) == 0
+            {
+                self.counters[them as usize][last.index()] = (pos, self.board.p4(pos, us));
+            }
+            let bonus = self.history_bonus(depth);
+            if self.board.p4(pos, us) >= Pattern4::HFlex3 {
+                self.attack_history_update(us as usize, pos, bonus);
+                for &q in &attacks[..attack_count] {
+                    if q != pos {
+                        self.attack_history_update(us as usize, q, -bonus);
+                    }
+                }
+            } else if !in_threat {
+                self.history_update(us as usize, pos, bonus);
+                for &q in &quiets[..quiet_count] {
+                    if q != pos {
+                        self.history_update(us as usize, q, -bonus);
+                    }
+                }
+            }
+        }
 
         let bound = if best >= beta {
             Bound::Lower
