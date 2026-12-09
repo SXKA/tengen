@@ -364,7 +364,6 @@ impl Brain {
 }
 
 /// Read `x,y[,field]` lines up to `DONE`. `None` at end of input.
-
 fn read_stones(input: &mut Input) -> Option<Vec<(usize, usize, u8)>> {
     let mut stones = Vec::new();
     loop {
