@@ -968,6 +968,9 @@ params! {
     /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
     /// +12.5 on the Gomocup ones.
     subply_lmp = 1,
+    /// Store the evaluation of a position new to the table in an entry
+    /// without a bound, as Rapfi does (1), or nothing (0).
+    tt_store_eval = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1696,6 +1699,22 @@ impl<'a> Worker<'a> {
         };
         // Kept for the table and the null move when tt_eval changes it.
         let raw_eval = static_eval;
+        // Rapfi keeps the evaluation of a position new to the table in an
+        // entry without a bound, so a revisit is no longer "without an
+        // entry" (`rfp_no_tt`, razoring) and need not evaluate again.
+        if self.p.tt_store_eval != 0 && tte.is_none() && !in_threat && excluded == Pos::NONE {
+            self.shared.tt.store(
+                key,
+                TtEntry {
+                    best_move: None,
+                    value: 0,
+                    eval: raw_eval,
+                    depth: -100,
+                    bound: Bound::None,
+                    is_pv: tt_pv,
+                },
+            );
+        }
         self.evals[ply] = if in_threat && self.p.threat_eval != 0 {
             match ply.checked_sub(1).map(|p| self.evals[p]) {
                 Some(parent) if parent.abs() < INFINITE => -parent,
