@@ -850,14 +850,19 @@ params! {
     root_lmr_moves = 3,
     /// Internal iterative reduction: from this depth on.
     iir_depth = 4,
-    /// Move ordering: bonus of a killer move.
-    killer_bonus = 13,
+    /// Move ordering: bonus of a killer move. The four ordering weights are
+    /// Rapfi's (no killer bonus; history worth +-80 attacking, +-43 quiet;
+    /// counter 38 in Rapfi's units): with `subply_lmp`, against Rapfi
+    /// classical in freestyle (2000 games a book at 1 s) +3.8 on the
+    /// balanced openings and +25.1 on the Gomocup ones. Standard and renju
+    /// keep 13, 54, 115 and 272.
+    killer_bonus = 0,
     /// Move ordering: bonus of the counter move.
-    counter_bonus = 54,
+    counter_bonus = 38,
     /// Move ordering: attack history divided by this.
-    attack_history_div = 115,
+    attack_history_div = 210,
     /// Move ordering: quiet history divided by this.
-    history_div = 272,
+    history_div = 391,
     /// Late move pruning: exponent of the depth, in hundredths.
     lmp_power = 130,
     /// Late move pruning: up to this depth (0 for none), the limit is
@@ -1100,14 +1105,15 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // Tengen's own IIR and threat-node evaluations scored +24.0 over the
     // defaults on the balanced openings and -0.7 on the Gomocup ones
     // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
-    "threat_eval=0,iir_rapfi=0,subply_lmp=0",
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0,killer_bonus=13,counter_bonus=54,attack_history_div=115,history_div=272",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,\
+     killer_bonus=13,counter_bonus=54,attack_history_div=115,history_div=272",
     "",
     "",
 ];
@@ -2619,6 +2625,20 @@ mod tests {
     }
 
     #[test]
+    fn only_freestyle_orders_moves_with_rapfis_weights() {
+        let d = Params::default();
+        assert_eq!(
+            (d.killer_bonus, d.counter_bonus, d.attack_history_div, d.history_div),
+            (0, 38, 210, 391)
+        );
+        for rule in [Rule::Standard, Rule::Renju] {
+            let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
+            let w = (p.killer_bonus, p.counter_bonus, p.attack_history_div, p.history_div);
+            assert_eq!(w, (13, 54, 115, 272), "{rule:?}");
+        }
+    }
+
+    #[test]
     fn standard_uses_tengens_iir_and_threat_evaluations() {
         // Standard turns off Rapfi's IIR and threat-node evaluations and
         // keeps every other default.
@@ -2628,7 +2648,7 @@ mod tests {
         assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
         let reset = over_rule(
             RULE_OVERRIDES[Rule::Standard.index()],
-            "threat_eval=1,iir_rapfi=1,subply_lmp=1",
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1,killer_bonus=0,counter_bonus=38,attack_history_div=210,history_div=391",
         );
         assert_eq!(reset.unwrap(), defaults);
         let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
