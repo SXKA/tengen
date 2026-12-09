@@ -958,6 +958,11 @@ params! {
     /// Facing an open three with no depth left: a ply of search (1), or
     /// quiescence and its evaluation as in Rapfi (0).
     threat_horizon = 0,
+    /// With less than a ply left, prune by move count after the first move
+    /// as Rapfi does (1), or as at depth 1 (0). Against Rapfi classical in
+    /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
+    /// +12.5 on the Gomocup ones.
+    subply_lmp = 1,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1095,14 +1100,14 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // Tengen's own IIR and threat-node evaluations scored +24.0 over the
     // defaults on the balanced openings and -0.7 on the Gomocup ones
     // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
-    "threat_eval=0,iir_rapfi=0",
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0",
     "",
     "",
 ];
@@ -1872,7 +1877,13 @@ impl<'a> Worker<'a> {
         let mut attack_count = 0;
         // Rapfi's move-count pruning: the limit grows as depth^1.3, so it
         // keeps pruning at every depth, not only near the leaves.
-        let lmp_limit = self.p.lmp_limit(depth, improving, in_threat);
+        // Less than a ply left: Rapfi's move count limit is 0 there (its
+        // table starts at depth 0), so only the first move is searched.
+        let lmp_limit = if fdepth < PLY && self.p.subply_lmp != 0 {
+            0
+        } else {
+            self.p.lmp_limit(depth, improving, in_threat)
+        };
         // Fail-high reduction: a cut node whose static evaluation is far
         // above beta will most likely fail high anyway, so quiet moves are
         // searched a ply shallower.
@@ -2598,6 +2609,16 @@ mod tests {
     }
 
     #[test]
+    fn only_freestyle_searches_one_move_below_a_ply() {
+        // Standard and renju keep searching as at depth 1 until tested.
+        assert_eq!(Params::default().subply_lmp, 1);
+        for rule in [Rule::Standard, Rule::Renju] {
+            let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
+            assert_eq!(p.subply_lmp, 0, "{rule:?}");
+        }
+    }
+
+    #[test]
     fn standard_uses_tengens_iir_and_threat_evaluations() {
         // Standard turns off Rapfi's IIR and threat-node evaluations and
         // keeps every other default.
@@ -2605,7 +2626,10 @@ mod tests {
         let defaults = Params::default();
         assert_eq!((defaults.threat_eval, standard.threat_eval), (1, 0));
         assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
-        let reset = over_rule(RULE_OVERRIDES[Rule::Standard.index()], "threat_eval=1,iir_rapfi=1");
+        let reset = over_rule(
+            RULE_OVERRIDES[Rule::Standard.index()],
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1",
+        );
         assert_eq!(reset.unwrap(), defaults);
         let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
         assert_eq!(freestyle, defaults);
