@@ -729,6 +729,15 @@ params! {
     /// four (or a two-two within four cells of our last move) right after
     /// our own three or four (Rapfi: 0.41).
     lmr_continuous = 1,
+    /// Quiescence table entries: how many VCF depths (a depth every two
+    /// quiescence plies, as Rapfi's VCF depth) deeper in a line an entry may
+    /// come from and still answer. Plain fours are only cut from the fifth
+    /// quiescence ply (`qsearch_plain_fours`), so VCF depths 0 and -1 try
+    /// the same fours, and 1 lets the start of a line use entries made a
+    /// depth in, which Rapfi's rule (0) searches again; deeper in, it also
+    /// takes entries from the first depth with cut fours. +18.5 +- 8.7 Elo
+    /// at 1 s over 0; any entry (as before #176) +6.5 +- 8.8.
+    qsearch_tt_slack = 1,
     /// After a reduced search beats alpha, the re-search is a ply deeper if
     /// it beat alpha by more than this plus `lmr_deeper_slope` per ply of
     /// reduction (0: never; Rapfi: 37 and 17).
@@ -841,14 +850,19 @@ params! {
     root_lmr_moves = 3,
     /// Internal iterative reduction: from this depth on.
     iir_depth = 4,
-    /// Move ordering: bonus of a killer move.
-    killer_bonus = 13,
+    /// Move ordering: bonus of a killer move. The four ordering weights are
+    /// Rapfi's (no killer bonus; history worth +-80 attacking, +-43 quiet;
+    /// counter 38 in Rapfi's units). Against Rapfi classical, 2000 games a
+    /// book at 1 s, over 13, 54, 115 and 272: freestyle (with `subply_lmp`)
+    /// +3.8 balanced, +25.1 Gomocup; standard -1.0, +20.8; renju +16.0,
+    /// +9.7.
+    killer_bonus = 0,
     /// Move ordering: bonus of the counter move.
-    counter_bonus = 54,
+    counter_bonus = 38,
     /// Move ordering: attack history divided by this.
-    attack_history_div = 115,
+    attack_history_div = 210,
     /// Move ordering: quiet history divided by this.
-    history_div = 272,
+    history_div = 391,
     /// Late move pruning: exponent of the depth, in hundredths.
     lmp_power = 130,
     /// Late move pruning: up to this depth (0 for none), the limit is
@@ -949,6 +963,11 @@ params! {
     /// Facing an open three with no depth left: a ply of search (1), or
     /// quiescence and its evaluation as in Rapfi (0).
     threat_horizon = 0,
+    /// With less than a ply left, prune by move count after the first move
+    /// as Rapfi does (1), or as at depth 1 (0). Against Rapfi classical in
+    /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
+    /// +12.5 on the Gomocup ones.
+    subply_lmp = 1,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1082,14 +1101,18 @@ static RULE_PARAMS: [OnceLock<Params>; Rule::COUNT] = [const { OnceLock::new() }
 /// parameters per rule). Empty: every rule plays with the defaults.
 const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     "",
-    "",
+    // Against Rapfi classical in standard (1000 games a book at 1 s),
+    // Tengen's own IIR and threat-node evaluations scored +24.0 over the
+    // defaults on the balanced openings and -0.7 on the Gomocup ones
+    // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0",
     "",
     "",
 ];
@@ -1364,7 +1387,12 @@ impl<'a> Worker<'a> {
 
             if self.stopped() {
                 // A partial iteration only counts if its first move, the
-                // previous best, was searched and something beat it.
+                // previous best, was searched and something beat it. Beating
+                // the previous iteration's value is required on purpose:
+                // Rapfi's rule (play whatever leads the partial iteration,
+                // even over a previous best that just failed low) tested
+                // -14.2 +- 8.5 Elo at 300 ms (4000 games), as the partial
+                // values are too unsettled to switch on.
                 if self.root_moves[0].value > -INFINITE
                     && self.root_moves[0].pos != best.pos
                     && self.root_moves[0].value > value
@@ -1693,9 +1721,14 @@ impl<'a> Worker<'a> {
             _ => static_eval,
         };
         if !PV && !in_threat && excluded == Pos::NONE && static_eval.abs() < MATE_BOUND {
-            // Reverse futility: far above beta with shallow depth left.
+            // Reverse futility: far above beta with shallow depth left (not
+            // when beta is a loss: any evaluation clears it, as Rapfi
+            // guards).
             let p = &self.p;
-            if depth <= p.rfp_depth && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta {
+            if depth <= p.rfp_depth
+                && beta > -MATE_BOUND
+                && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta
+            {
                 return static_eval;
             }
             // Razoring: far below alpha, and no forcing win changes that.
@@ -1718,6 +1751,7 @@ impl<'a> Worker<'a> {
             {
                 let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
                 self.move_p4[ply] = Pattern4::None;
+                self.double_ext[ply + 1] = self.double_ext[ply];
                 self.board.pass();
                 let v = -self.search::<false>(-beta, -beta + 1, fdepth - r * PLY, ply + 1, !cut_node);
                 self.board.undo_pass();
@@ -1738,6 +1772,7 @@ impl<'a> Worker<'a> {
                     let shallow = (depth - 1 - p.probcut_reduction).max(0);
                     for m in list.iter() {
                         self.move_p4[ply] = self.board.p4(m.pos, us);
+                        self.double_ext[ply + 1] = self.double_ext[ply];
                         self.board.play(m.pos);
                         let v = -self.search::<false>(-probe_beta, -probe_beta + 1, shallow * PLY, ply + 1, !cut_node);
                         self.board.undo();
@@ -1847,7 +1882,13 @@ impl<'a> Worker<'a> {
         let mut attack_count = 0;
         // Rapfi's move-count pruning: the limit grows as depth^1.3, so it
         // keeps pruning at every depth, not only near the leaves.
-        let lmp_limit = self.p.lmp_limit(depth, improving, in_threat);
+        // Less than a ply left: Rapfi's move count limit is 0 there (its
+        // table starts at depth 0), so only the first move is searched.
+        let lmp_limit = if fdepth < PLY && self.p.subply_lmp != 0 {
+            0
+        } else {
+            self.p.lmp_limit(depth, improving, in_threat)
+        };
         // Fail-high reduction: a cut node whose static evaluation is far
         // above beta will most likely fail high anyway, so quiet moves are
         // searched a ply shallower.
@@ -2307,6 +2348,7 @@ impl<'a> Worker<'a> {
             if us == Color::Black && self.board.is_forbidden(block) {
                 return mated_in(ply + 2);
             }
+            self.q_p4[ply] = self.board.p4(block, us);
             self.shared.tt.prefetch(self.board.hash_after(block));
             self.board.play(block);
             let v = -self.qsearch(-beta, -alpha, ply + 1, qply + 1);
@@ -2334,8 +2376,12 @@ impl<'a> Worker<'a> {
         }
         let key = board.hash();
         let tte = self.shared.tt.probe(key);
+        // As Rapfi's VCF depth, a ply less every attacker move: an entry
+        // made deeper in a line, where fewer fours are tried, does not stand
+        // for a search from nearer its start.
+        let qdepth = -((qply / 2) as i32);
         if let Some(e) = tte
-            && e.depth >= 0
+            && e.depth >= qdepth - self.p.qsearch_tt_slack
         {
             let v = value_from_tt(e.value, ply);
             let fits = match e.bound {
@@ -2414,7 +2460,7 @@ impl<'a> Worker<'a> {
                 best_move,
                 value: value_to_tt(best, ply),
                 eval: stand,
-                depth: 0,
+                depth: qdepth,
                 bound,
                 is_pv: false,
             },
@@ -2565,6 +2611,42 @@ mod tests {
                 assert!(h.abs() <= max.max(1), "{bonus} {max}: {h}");
             }
         }
+    }
+
+    #[test]
+    fn only_freestyle_searches_one_move_below_a_ply() {
+        // Standard and renju keep searching as at depth 1 until tested.
+        assert_eq!(Params::default().subply_lmp, 1);
+        for rule in [Rule::Standard, Rule::Renju] {
+            let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
+            assert_eq!(p.subply_lmp, 0, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn every_rule_orders_moves_with_rapfis_weights() {
+        for rule in [Rule::Freestyle, Rule::Standard, Rule::Renju] {
+            let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
+            let w = (p.killer_bonus, p.counter_bonus, p.attack_history_div, p.history_div);
+            assert_eq!(w, (0, 38, 210, 391), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn standard_uses_tengens_iir_and_threat_evaluations() {
+        // Standard turns off Rapfi's IIR and threat-node evaluations and
+        // keeps every other default.
+        let standard = over_rule(RULE_OVERRIDES[Rule::Standard.index()], "").unwrap();
+        let defaults = Params::default();
+        assert_eq!((defaults.threat_eval, standard.threat_eval), (1, 0));
+        assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
+        let reset = over_rule(
+            RULE_OVERRIDES[Rule::Standard.index()],
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1",
+        );
+        assert_eq!(reset.unwrap(), defaults);
+        let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
+        assert_eq!(freestyle, defaults);
     }
 
     #[test]
