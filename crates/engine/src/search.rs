@@ -497,6 +497,8 @@ struct RootMove {
     pos: Pos,
     value: Value,
     pv: Vec<Pos>,
+    /// The move generator's score (`root_order_history`).
+    score: i32,
 }
 
 /// Late move reduction table under `rule`, indexed by depth and move
@@ -992,6 +994,10 @@ params! {
     /// Renju, 2000 balanced and 3000 Gomocup games at 1 s: +41 and +20
     /// against +43 and -6 before. Standard keeps 0 (+5.5).
     partial_rapfi = 1,
+    /// Order the root moves that failed low by the move generator's score
+    /// plus history each iteration, as Rapfi's root move picker does (1),
+    /// or keep their first order (0).
+    root_order_history = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1358,6 +1364,7 @@ impl<'a> Worker<'a> {
                 pos: m.pos,
                 value: -INFINITE,
                 pv: vec![m.pos],
+                score: m.score,
             })
             .collect();
 
@@ -1394,6 +1401,9 @@ impl<'a> Worker<'a> {
             let v = loop {
                 let v = self.search_root(alpha, beta, search_depth);
                 self.root_moves.sort_by_key(|m| std::cmp::Reverse(m.value));
+                if self.p.root_order_history != 0 {
+                    self.order_root_by_history();
+                }
                 // A full window cannot widen, whatever the value.
                 if self.stopped() || (alpha <= -INFINITE && beta >= INFINITE) {
                     break v;
@@ -1500,6 +1510,43 @@ impl<'a> Worker<'a> {
             nodes: self.nodes,
             pv: best.pv,
         }
+    }
+
+    /// Root moves that failed low, ordered as the move picker would: the
+    /// generator's score plus the counter move and history bonuses.
+    fn order_root_by_history(&mut self) {
+        let us = self.board.side_to_move();
+        let them = us.opponent();
+        let counter = self
+            .board
+            .stone_of(them, 0)
+            .map_or((Pos::NONE, Pattern4::None), |last| {
+                self.counters[them as usize][last.index()]
+            });
+        let first = self
+            .root_moves
+            .iter()
+            .position(|m| m.value == -INFINITE)
+            .unwrap_or(self.root_moves.len())
+            .max(1);
+        let mut keyed: Vec<(i32, RootMove)> = self
+            .root_moves
+            .drain(first..)
+            .map(|m| {
+                let mut k = m.score;
+                if m.pos == counter.0 && counter.1 <= self.board.p4(m.pos, us) {
+                    k += self.p.counter_bonus;
+                }
+                k += if self.board.p4(m.pos, us) >= Pattern4::HFlex3 {
+                    self.attack_history[us as usize][m.pos.index()] / self.p.attack_history_div.max(1)
+                } else {
+                    self.history[us as usize][m.pos.index()] / self.p.history_div.max(1)
+                };
+                (k, m)
+            })
+            .collect();
+        keyed.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+        self.root_moves.extend(keyed.into_iter().map(|(_, m)| m));
     }
 
     fn search_root(&mut self, mut alpha: Value, beta: Value, depth: i32) -> Value {
