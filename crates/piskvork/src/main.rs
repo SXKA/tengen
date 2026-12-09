@@ -22,6 +22,9 @@ use tengen_engine::board::MAX_SIZE;
 use tengen_engine::search::mate_moves;
 use tengen_engine::{Board, Engine, Info, Limits, Pos, Rule, SearchResult, bench};
 
+/// Percent of `max_memory` less 32 MiB given to the hash table (diagnostic).
+static HASH_SHARE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(50);
+
 const ABOUT: &str = concat!(
     "name=\"Tengen\", version=\"",
     env!("CARGO_PKG_VERSION"),
@@ -129,7 +132,8 @@ impl Brain {
                 self.max_memory = n as u64;
                 if self.max_memory > 0 {
                     // Leave room for the board, threads and the process itself.
-                    let mb = (self.max_memory >> 20).saturating_sub(32) / 2;
+                    let share = HASH_SHARE.load(std::sync::atomic::Ordering::Relaxed);
+                    let mb = (self.max_memory >> 20).saturating_sub(32) * share / 100;
                     self.engine.set_hash(mb.clamp(1, 1024) as usize);
                 }
             }
@@ -360,6 +364,7 @@ impl Brain {
 }
 
 /// Read `x,y[,field]` lines up to `DONE`. `None` at end of input.
+
 fn read_stones(input: &mut Input) -> Option<Vec<(usize, usize, u8)>> {
     let mut stones = Vec::new();
     loop {
@@ -491,6 +496,11 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--hash-share") {
+        let share = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(50);
+        HASH_SHARE.store(share.clamp(1, 100), std::sync::atomic::Ordering::Relaxed);
         args.drain(i..(i + 2).min(args.len()));
     }
     if let Some(i) = args.iter().position(|a| a == "--params") {
