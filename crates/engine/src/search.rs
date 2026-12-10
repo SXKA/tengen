@@ -968,6 +968,11 @@ params! {
     /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
     /// +12.5 on the Gomocup ones.
     subply_lmp = 1,
+    /// Widen the candidates around opening stones on or near the border at
+    /// the start of each search, as Rapfi does (1), or not (0). Freestyle
+    /// against Rapfi classical, Gomocup openings starting on the edge (17%
+    /// of them): -62 without, -21 with (1 s); other openings unaffected.
+    border_candidates = 1,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1105,14 +1110,14 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // Tengen's own IIR and threat-node evaluations scored +24.0 over the
     // defaults on the balanced openings and -0.7 on the Gomocup ones
     // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
-    "threat_eval=0,iir_rapfi=0,subply_lmp=0",
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0,border_candidates=0",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0",
     "",
     "",
 ];
@@ -1210,9 +1215,12 @@ struct Worker<'a> {
 }
 
 impl<'a> Worker<'a> {
-    fn new(shared: &'a Shared, id: usize, board: Board) -> Worker<'a> {
+    fn new(shared: &'a Shared, id: usize, mut board: Board) -> Worker<'a> {
         let plies = MAX_PLY + 4;
         let p = *params_for(board.rule());
+        if p.border_candidates != 0 {
+            board.expand_border_candidates();
+        }
         Worker {
             shared,
             id,
@@ -2642,7 +2650,7 @@ mod tests {
         assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
         let reset = over_rule(
             RULE_OVERRIDES[Rule::Standard.index()],
-            "threat_eval=1,iir_rapfi=1,subply_lmp=1",
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1,border_candidates=1",
         );
         assert_eq!(reset.unwrap(), defaults);
         let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
