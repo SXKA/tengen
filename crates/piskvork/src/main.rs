@@ -76,6 +76,9 @@ struct Brain {
     /// The manager set `timeout_match` to 0: no game clock, so `time_left`
     /// means nothing (Rapfi ignores it too).
     match_unlimited: bool,
+    /// Milliseconds spent thinking this game, for a match clock without
+    /// `time_left`.
+    spent: f64,
     max_memory: u64,
     /// Deepest iteration (Rapfi's `INFO MAX_DEPTH`), for depth-limited
     /// matches; `None` for no limit.
@@ -94,6 +97,7 @@ impl Brain {
             timeout_match: 0.0,
             time_left: None,
             match_unlimited: false,
+            spent: 0.0,
             max_memory: 0,
             max_depth: None,
             rule: Rule::Freestyle,
@@ -110,7 +114,8 @@ impl Brain {
         let left = match (self.time_left, self.timeout_match) {
             _ if self.match_unlimited => f64::INFINITY,
             (Some(t), _) => t,
-            (None, m) if m > 0.0 => m,
+            // No time_left from the manager: keep our own clock, as Rapfi.
+            (None, m) if m > 0.0 => (m - self.spent).max(0.0),
             _ => f64::INFINITY,
         };
         let turn = if self.timeout_turn > 0.0 {
@@ -170,6 +175,7 @@ impl Brain {
             return;
         }
         let limits = self.limits(board);
+        let started = std::time::Instant::now();
         let stop = self.engine.stop_handle();
         let engine = &mut self.engine;
         let result = std::thread::scope(|scope| {
@@ -184,6 +190,7 @@ impl Brain {
             }
             search.join().expect("search thread panicked")
         });
+        self.spent += started.elapsed().as_secs_f64() * 1000.0;
         let Some(pos) = result.best_move else {
             println!("ERROR no move");
             return;
@@ -204,6 +211,7 @@ impl Brain {
                 Ok(size) if (5..=MAX_SIZE).contains(&size) => {
                     self.board = Some(self.new_board(size));
                     self.engine.clear();
+                    self.spent = 0.0;
                     println!("OK");
                 }
                 _ => println!("ERROR unsupported board size {}", rest.trim()),
@@ -213,6 +221,7 @@ impl Brain {
                 Some(size) => {
                     self.board = Some(self.new_board(size));
                     self.engine.clear();
+                    self.spent = 0.0;
                     println!("OK");
                 }
                 None => println!("ERROR no game started"),
@@ -658,6 +667,20 @@ mod tests {
         brain.apply_info("time_left", "3000");
         let l = brain.limits(&board);
         assert!(l.hard_ms.unwrap() < 500.0 && l.soft_ms.unwrap() < 0.5 * l.hard_ms.unwrap());
+    }
+
+    #[test]
+    fn without_time_left_the_match_clock_runs_down() {
+        // A manager that sends timeout_match but never time_left: the time
+        // already spent comes off the match, as Rapfi keeps its own clock.
+        let mut brain = Brain::new();
+        let board = Board::new(15);
+        brain.apply_info("timeout_turn", "5000");
+        brain.apply_info("timeout_match", "10000");
+        let fresh = brain.limits(&board).hard_ms.unwrap();
+        brain.spent = 9_500.0;
+        let late = brain.limits(&board).hard_ms.unwrap();
+        assert!(late < fresh && late <= 500.0, "{fresh} {late}");
     }
 
     #[test]
