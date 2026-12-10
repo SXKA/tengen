@@ -968,6 +968,11 @@ params! {
     /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
     /// +12.5 on the Gomocup ones.
     subply_lmp = 1,
+    /// Table depths against fractional depths as Rapfi compares them (1):
+    /// store whole plies of the depth searched (0 below a ply) and cut only
+    /// when they reach the fractional depth asked; or whole plies both ways,
+    /// trusting entries up to a ply too shallow (0).
+    tt_frac_depth = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1643,7 +1648,11 @@ impl<'a> Worker<'a> {
         if !PV
             && excluded == Pos::NONE
             && let Some(e) = tte
-            && e.depth >= depth
+            && if self.p.tt_frac_depth != 0 {
+                e.depth * PLY >= fdepth
+            } else {
+                e.depth >= depth
+            }
         {
             let v = value_from_tt(e.value, ply);
             let fits = match e.bound {
@@ -1985,7 +1994,11 @@ impl<'a> Worker<'a> {
                 && excluded == Pos::NONE
                 && ply < self.extension_limit()
                 && let Some(e) = tte
-                && e.depth >= depth - self.p.se_tt_depth
+                && if self.p.tt_frac_depth != 0 {
+                    e.depth * PLY >= fdepth - self.p.se_tt_depth * PLY
+                } else {
+                    e.depth >= depth - self.p.se_tt_depth
+                }
                 && e.bound != Bound::Upper
                 && e.value.abs() < MATE_BOUND
             {
@@ -2190,7 +2203,7 @@ impl<'a> Worker<'a> {
                 best_move,
                 value: value_to_tt(best, ply),
                 eval: if in_threat { 0 } else { raw_eval },
-                depth,
+                depth: if self.p.tt_frac_depth != 0 { fdepth / PLY } else { depth },
                 bound,
                 is_pv: tt_pv,
             },
