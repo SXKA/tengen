@@ -968,6 +968,9 @@ params! {
     /// freestyle (2000 games a book at 1 s): +6.9 on the balanced openings,
     /// +12.5 on the Gomocup ones.
     subply_lmp = 1,
+    /// Widen the candidates around opening stones on or near the border at
+    /// the start of each search, as Rapfi does (1), or not (0).
+    border_candidates = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1210,9 +1213,12 @@ struct Worker<'a> {
 }
 
 impl<'a> Worker<'a> {
-    fn new(shared: &'a Shared, id: usize, board: Board) -> Worker<'a> {
+    fn new(shared: &'a Shared, id: usize, mut board: Board) -> Worker<'a> {
         let plies = MAX_PLY + 4;
         let p = *params_for(board.rule());
+        if p.border_candidates != 0 {
+            board.expand_border_candidates();
+        }
         Worker {
             shared,
             id,
