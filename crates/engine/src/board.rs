@@ -1445,6 +1445,38 @@ impl Board {
         }
     }
 
+    /// As Rapfi before each search (`Opening::expandCandidate`): around the
+    /// first stones of the game while they stand on the border (radius 4)
+    /// or within two cells of it (radius 3), every empty cell becomes a
+    /// candidate, so an opening played along an edge keeps central replies.
+    pub fn expand_border_candidates(&mut self) {
+        let edge = self.size - 1;
+        let moves: Vec<Pos> = self.moves().collect();
+        for pos in moves {
+            if pos == Pos::NONE {
+                break;
+            }
+            let (x, y) = (pos.x(), pos.y());
+            let d = x.min(y).min(edge - x).min(edge - y);
+            let r = match d {
+                0 => 4,
+                1 | 2 => 3,
+                _ => break,
+            };
+            let (lo, hi) = (x.saturating_sub(r), (x + r).min(edge));
+            let row_mask = ((1u64 << (hi - lo + 1)) - 1) << lo;
+            for yy in y.saturating_sub(r)..=(y + r).min(edge) {
+                let occupied = (self.lines[0][0][yy] | self.lines[1][0][yy] | self.walls[0][yy]) as u64 >> PAD;
+                self.cand[yy] |= (row_mask & !occupied) as u32;
+            }
+            let a = &mut self.area;
+            a.x0 = a.x0.min(x.saturating_sub(r) as u8);
+            a.y0 = a.y0.min(y.saturating_sub(r) as u8);
+            a.x1 = a.x1.max((x + r).min(edge) as u8);
+            a.y1 = a.y1.max((y + r).min(edge) as u8);
+        }
+    }
+
     fn extend_area(&mut self, pos: Pos) {
         let r = self.range.radius();
         let max = self.size - 1;
@@ -1486,6 +1518,24 @@ impl std::fmt::Display for Board {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn border_openings_widen_the_candidates() {
+        let mut board = Board::with_rule(15, Rule::Freestyle);
+        board.play(Pos::new(0, 7));
+        board.play(Pos::new(1, 8));
+        board.play(Pos::new(9, 9));
+        assert!(!board.is_candidate(Pos::new(4, 7)));
+        board.expand_border_candidates();
+        // Radius 4 around the edge stone, 3 around the next one; the central
+        // third stone ends the opening.
+        assert!(board.is_candidate(Pos::new(4, 7)) && board.is_candidate(Pos::new(4, 11)));
+        assert!(board.is_candidate(Pos::new(4, 5)) && !board.is_candidate(Pos::new(5, 7)));
+        assert!(!board.is_candidate(Pos::new(0, 7)), "stones stay out");
+        // A move and its undo keep the wider set.
+        board.play(Pos::new(4, 7));
+        board.undo();
+        assert!(board.is_candidate(Pos::new(4, 7)) && board.is_candidate(Pos::new(4, 11)));
+    }
 
     /// Open windows counted from scratch.
     fn recount_windows(board: &Board) -> [[i16; 6]; 2] {
