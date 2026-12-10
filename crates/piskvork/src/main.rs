@@ -22,6 +22,9 @@ use tengen_engine::board::MAX_SIZE;
 use tengen_engine::search::mate_moves;
 use tengen_engine::{Board, Engine, Info, Limits, Pos, Rule, SearchResult, bench};
 
+/// Clear the table before every move (diagnostic).
+static CLEAR_EACH_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const ABOUT: &str = concat!(
     "name=\"Tengen\", version=\"",
     env!("CARGO_PKG_VERSION"),
@@ -170,6 +173,9 @@ impl Brain {
             return;
         }
         let limits = self.limits(board);
+        if CLEAR_EACH_MOVE.load(std::sync::atomic::Ordering::Relaxed) {
+            self.engine.clear();
+        }
         let stop = self.engine.stop_handle();
         let engine = &mut self.engine;
         let result = std::thread::scope(|scope| {
@@ -501,6 +507,10 @@ fn main() {
             }
         }
         args.drain(i..(i + 2).min(args.len()));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--clear-each-move") {
+        CLEAR_EACH_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
+        args.remove(i);
     }
     if let Some(i) = args.iter().position(|a| a == "--params") {
         let text = args.get(i + 1).cloned().unwrap_or_default();
