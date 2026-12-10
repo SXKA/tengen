@@ -647,6 +647,17 @@ fn raw_values(unit: i32, readout: &[i32]) -> Box<[i32]> {
 /// pattern value before the last move (zero unless `previous`) and the
 /// threat term.
 #[inline]
+/// The raw value before the readout: current plus threat (diagnostic).
+pub fn raw_value(board: &Board) -> i32 {
+    let values = board.values();
+    let Some(weights) = values.blend else {
+        let (current, _, threat) = terms(board, false);
+        return current + threat;
+    };
+    let (current, previous, threat) = terms(board, true);
+    (weights[0] * current + weights[1] * previous + weights[2] * threat) / BLEND_SCALE
+}
+
 fn terms(board: &Board, previous: bool) -> (i32, i32, i32) {
     let us = board.side_to_move();
     let them = us.opponent();
