@@ -81,8 +81,70 @@ struct Bucket {
 }
 
 /// The table itself.
+/// The buckets, in memory aligned to 2 MiB and advised to the kernel as
+/// huge pages on Linux, as Rapfi and Stockfish allocate their tables: with
+/// 4 KiB pages nearly every probe of a table this size misses the TLB.
+struct Buckets {
+    ptr: std::ptr::NonNull<Bucket>,
+    len: usize,
+    layout: std::alloc::Layout,
+}
+
+// SAFETY: the buckets are atomics, shared like a `Box<[Bucket]>`.
+unsafe impl Send for Buckets {}
+unsafe impl Sync for Buckets {}
+
+const HUGE_PAGE: usize = 2 << 20;
+
+impl Buckets {
+    fn new(count: usize) -> Buckets {
+        let count = count.max(1);
+        let size = (count * std::mem::size_of::<Bucket>()).next_multiple_of(HUGE_PAGE);
+        let layout = std::alloc::Layout::from_size_align(size, HUGE_PAGE).expect("table layout");
+        // SAFETY: the layout is non-zero. Not `alloc_zeroed`: with this
+        // alignment it writes the zeros itself, backing the memory with small
+        // pages before the hint below can take effect.
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = std::ptr::NonNull::new(raw.cast::<Bucket>()) else {
+            std::alloc::handle_alloc_error(layout)
+        };
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: std::ffi::c_int) -> std::ffi::c_int;
+            }
+            const MADV_HUGEPAGE: std::ffi::c_int = 14;
+            // SAFETY: the range is this allocation; failure only loses the hint.
+            unsafe { madvise(raw.cast(), size, MADV_HUGEPAGE) };
+        }
+        // SAFETY: the allocation holds `size` bytes; all-zero bytes are valid
+        // empty buckets (atomics holding 0).
+        unsafe { std::ptr::write_bytes(raw, 0, size) };
+        Buckets {
+            ptr,
+            len: count,
+            layout,
+        }
+    }
+}
+
+impl std::ops::Deref for Buckets {
+    type Target = [Bucket];
+    fn deref(&self) -> &[Bucket] {
+        // SAFETY: `len` zero-initialised buckets live at `ptr`.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Buckets {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `new` with this layout.
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr().cast(), self.layout) };
+    }
+}
+
 pub struct TranspositionTable {
-    buckets: Box<[Bucket]>,
+    buckets: Buckets,
     generation: AtomicU8,
     /// [`Params::tt_keep_depth`](crate::search::Params::tt_keep_depth).
     keep_depth: i32,
@@ -96,7 +158,7 @@ impl TranspositionTable {
         let count = (megabytes.max(1) << 20) / std::mem::size_of::<Bucket>();
         let p = crate::search::params();
         TranspositionTable {
-            buckets: (0..count).map(|_| Bucket::default()).collect(),
+            buckets: Buckets::new(count),
             generation: AtomicU8::new(0),
             keep_depth: p.tt_keep_depth,
             age_weight: p.tt_age_weight,
