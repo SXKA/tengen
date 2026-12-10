@@ -73,6 +73,9 @@ struct Brain {
     timeout_match: f64,
     /// Milliseconds left in the game, when the manager says.
     time_left: Option<f64>,
+    /// The manager set `timeout_match` to 0: no game clock, so `time_left`
+    /// means nothing (Rapfi ignores it too).
+    match_unlimited: bool,
     max_memory: u64,
     /// Deepest iteration (Rapfi's `INFO MAX_DEPTH`), for depth-limited
     /// matches; `None` for no limit.
@@ -90,6 +93,7 @@ impl Brain {
             timeout_turn: 5000.0,
             timeout_match: 0.0,
             time_left: None,
+            match_unlimited: false,
             max_memory: 0,
             max_depth: None,
             rule: Rule::Freestyle,
@@ -104,6 +108,7 @@ impl Brain {
     fn limits(&self, board: &Board) -> Limits {
         let empty = board.size() * board.size() - board.ply();
         let left = match (self.time_left, self.timeout_match) {
+            _ if self.match_unlimited => f64::INFINITY,
             (Some(t), _) => t,
             (None, m) if m > 0.0 => m,
             _ => f64::INFINITY,
@@ -123,7 +128,10 @@ impl Brain {
         let number = value.trim().parse::<f64>().ok();
         match (key.to_ascii_lowercase().as_str(), number) {
             ("timeout_turn", Some(n)) => self.timeout_turn = n,
-            ("timeout_match", Some(n)) => self.timeout_match = n,
+            ("timeout_match", Some(n)) => {
+                self.timeout_match = n;
+                self.match_unlimited = n <= 0.0;
+            }
             ("time_left", Some(n)) => self.time_left = Some(n),
             ("max_memory", Some(n)) => {
                 self.max_memory = n as u64;
@@ -321,6 +329,7 @@ impl Brain {
             1000.0
         };
         let left = match (self.time_left, self.timeout_match) {
+            _ if self.match_unlimited => f64::INFINITY,
             (Some(t), _) => t / 8.0,
             (None, m) if m > 0.0 => m / 8.0,
             _ => f64::INFINITY,
@@ -649,6 +658,19 @@ mod tests {
         brain.apply_info("time_left", "3000");
         let l = brain.limits(&board);
         assert!(l.hard_ms.unwrap() < 500.0 && l.soft_ms.unwrap() < 0.5 * l.hard_ms.unwrap());
+    }
+
+    #[test]
+    fn an_unlimited_match_ignores_time_left() {
+        // timeout_match 0 is "no limit" (Gomocup protocol); a time_left of
+        // 0 sent with it must not make every move instant.
+        let mut brain = Brain::new();
+        let board = Board::new(15);
+        brain.apply_info("timeout_turn", "1000");
+        brain.apply_info("timeout_match", "0");
+        brain.apply_info("time_left", "0");
+        let l = brain.limits(&board);
+        assert!(l.hard_ms.unwrap() > 500.0 && l.soft_ms.unwrap() > 800.0);
     }
 
     #[test]
