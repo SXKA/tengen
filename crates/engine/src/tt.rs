@@ -34,22 +34,25 @@ pub struct TtEntry {
 
 impl TtEntry {
     fn pack(&self, generation: u8) -> u64 {
-        let mv = self.best_move.map_or(u16::MAX, Pos::raw) as u64;
+        let mv = self.best_move.map_or(NO_MOVE, |p| {
+            debug_assert!(p.raw() < NO_MOVE as u16);
+            p.raw() as u64
+        });
         let value = self.value as i16 as u16 as u64;
         let eval = self.eval as i16 as u16 as u64;
         let depth = (self.depth.clamp(-100, 127) as i8) as u8 as u64;
-        let flags = self.bound as u64 | (self.is_pv as u64) << 2 | ((generation & 0x1f) as u64) << 3;
-        mv | value << 16 | eval << 32 | depth << 48 | flags << 56
+        let flags = self.bound as u64 | (self.is_pv as u64) << 2 | (generation as u64) << 3;
+        mv | value << 10 | eval << 26 | depth << 42 | flags << 50
     }
 
     fn unpack(data: u64) -> TtEntry {
-        let mv = data as u16;
-        let flags = (data >> 56) as u8;
+        let mv = data & NO_MOVE;
+        let flags = (data >> 50) as u8;
         TtEntry {
-            best_move: (mv != u16::MAX).then(|| Pos::from_raw(mv)),
-            value: (data >> 16) as u16 as i16 as Value,
-            eval: (data >> 32) as u16 as i16 as Value,
-            depth: (data >> 48) as u8 as i8 as i32,
+            best_move: (mv != NO_MOVE).then(|| Pos::from_raw(mv as u16)),
+            value: (data >> 10) as u16 as i16 as Value,
+            eval: (data >> 26) as u16 as i16 as Value,
+            depth: (data >> 42) as u8 as i8 as i32,
             bound: match flags & 3 {
                 1 => Bound::Upper,
                 2 => Bound::Lower,
@@ -61,8 +64,15 @@ impl TtEntry {
     }
 }
 
+/// A move takes 10 bits (cells are below 20 × 32); all ones is none.
+const NO_MOVE: u64 = (1 << 10) - 1;
+
+/// The search that wrote an entry: 8 bits, reset with the table, so it does
+/// not wrap within a game (at most 400 searches on 20 × 20, but one side's
+/// moves on 15 × 15 are at most 113). Five bits wrapped every 32 searches,
+/// making entries of positions long gone look new and deep.
 fn generation_of(data: u64) -> u8 {
-    (data >> 59) as u8 & 0x1f
+    (data >> 53) as u8
 }
 
 #[derive(Default)]
@@ -172,6 +182,7 @@ impl TranspositionTable {
 
     /// Forget everything.
     pub fn clear(&self) {
+        self.generation.store(0, Relaxed);
         for bucket in self.buckets.iter() {
             for slot in &bucket.slots {
                 slot.check.store(0, Relaxed);
@@ -186,7 +197,7 @@ impl TranspositionTable {
     }
 
     fn generation(&self) -> u8 {
-        self.generation.load(Relaxed) & 0x1f
+        self.generation.load(Relaxed)
     }
 
     #[inline]
@@ -248,7 +259,7 @@ impl TranspositionTable {
                 victim = slot;
                 break;
             }
-            let age = (generation.wrapping_sub(generation_of(data)) & 0x1f) as i32;
+            let age = generation.wrapping_sub(generation_of(data)) as i32;
             let worth = if check == 0 && data == 0 {
                 i32::MIN
             } else {
@@ -306,6 +317,33 @@ mod tests {
         assert_eq!(tt.probe(42).unwrap().best_move, None);
         tt.clear();
         assert_eq!(tt.probe(0xdead_beef_0000_1234), None);
+    }
+
+    #[test]
+    fn entries_age_without_wrapping_within_a_game() {
+        let entry = TtEntry {
+            best_move: Some(Pos::new(19, 19)),
+            value: 30_000,
+            eval: -20_000,
+            depth: 127,
+            bound: Bound::Exact,
+            is_pv: true,
+        };
+        for generation in [0, 31, 32, 200, 255] {
+            let data = entry.pack(generation);
+            assert_eq!(TtEntry::unpack(data), entry);
+            assert_eq!(generation_of(data), generation);
+        }
+        // An entry from 32 searches ago is 32 searches old, not current:
+        // five bits made it look new (and kept it over fresher results).
+        let tt = TranspositionTable::new(1);
+        let data = entry.pack(tt.generation());
+        for _ in 0..32 {
+            tt.new_search();
+        }
+        assert_eq!(tt.generation().wrapping_sub(generation_of(data)), 32);
+        tt.clear();
+        assert_eq!(tt.generation(), 0);
     }
 
     #[test]
