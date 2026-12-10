@@ -160,6 +160,8 @@ pub struct TranspositionTable {
     keep_depth: i32,
     /// [`Params::tt_age_weight`](crate::search::Params::tt_age_weight).
     age_weight: i32,
+    /// [`Params::tt_refresh`](crate::search::Params::tt_refresh).
+    refresh: bool,
 }
 
 impl TranspositionTable {
@@ -172,6 +174,7 @@ impl TranspositionTable {
             generation: AtomicU8::new(0),
             keep_depth: p.tt_keep_depth,
             age_weight: p.tt_age_weight,
+            refresh: p.tt_refresh != 0,
         }
     }
 
@@ -227,6 +230,13 @@ impl TranspositionTable {
         for slot in &self.bucket(key).slots {
             let data = slot.data.load(Relaxed);
             if slot.check.load(Relaxed) ^ data == key {
+                let generation = self.generation();
+                if self.refresh && generation_of(data) != generation {
+                    // Still in use: date it to this search, as Rapfi does.
+                    let fresh = (data & !(0xff << 53)) | (generation as u64) << 53;
+                    slot.data.store(fresh, Relaxed);
+                    slot.check.store(key ^ fresh, Relaxed);
+                }
                 return Some(TtEntry::unpack(data));
             }
         }
@@ -252,7 +262,7 @@ impl TranspositionTable {
                 }
                 if entry.bound != Bound::Exact
                     && old.depth > entry.depth + self.keep_depth
-                    && generation_of(data) == generation
+                    && (self.refresh || generation_of(data) == generation)
                 {
                     return;
                 }

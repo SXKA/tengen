@@ -978,6 +978,10 @@ params! {
     /// Transposition table: each search of age costs a victim this many
     /// plies of worth.
     tt_age_weight = 4,
+    /// Date a table entry to the current search when probed and keep a
+    /// deeper entry for its position whatever its age, as Rapfi (1); or
+    /// neither (0).
+    tt_refresh = 0,
     /// Time: a fixed move time stops deepening after this many thousandths
     /// of it.
     time_movetime_soft = 500,
