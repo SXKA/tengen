@@ -975,8 +975,9 @@ params! {
     border_candidates = 1,
     /// A stopped iteration's leader replaces the previous best whatever its
     /// value, as Rapfi plays it (1), or only if it beats the previous
-    /// iteration's value (0).
-    partial_rapfi = 0,
+    /// iteration's value (0). Freestyle against Rapfi classical, 2000 games
+    /// a book at 1 s: balanced +1.9, Gomocup +16.6; Gomocup at 3 s even.
+    partial_rapfi = 1,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1114,14 +1115,15 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // Tengen's own IIR and threat-node evaluations scored +24.0 over the
     // defaults on the balanced openings and -0.7 on the Gomocup ones
     // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
-    "threat_eval=0,iir_rapfi=0,subply_lmp=0,border_candidates=0",
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0,border_candidates=0,partial_rapfi=0",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0,\
+     partial_rapfi=0",
     "",
     "",
 ];
@@ -1398,13 +1400,13 @@ impl<'a> Worker<'a> {
             };
 
             if self.stopped() {
-                // A partial iteration only counts if its first move, the
-                // previous best, was searched and something beat it. Beating
-                // the previous iteration's value is required on purpose:
-                // Rapfi's rule (play whatever leads the partial iteration,
-                // even over a previous best that just failed low) tested
-                // -14.2 +- 8.5 Elo at 300 ms (4000 games), as the partial
-                // values are too unsettled to switch on.
+                // A partial iteration counts if its first move, the previous
+                // best, was searched and another move now leads. Rapfi plays
+                // that leader even over a previous best that just failed low
+                // (`partial_rapfi`); in self-play at 300 ms that rule tested
+                // -14.2 +- 8.5, but against Rapfi at 1 s it gains (see the
+                // param), so standard and renju keep requiring the leader to
+                // beat the previous iteration's value until tested.
                 if self.root_moves[0].value > -INFINITE
                     && self.root_moves[0].pos != best.pos
                     && (self.p.partial_rapfi != 0 || self.root_moves[0].value > value)
@@ -2654,7 +2656,7 @@ mod tests {
         assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
         let reset = over_rule(
             RULE_OVERRIDES[Rule::Standard.index()],
-            "threat_eval=1,iir_rapfi=1,subply_lmp=1,border_candidates=1",
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1,border_candidates=1,partial_rapfi=1",
         );
         assert_eq!(reset.unwrap(), defaults);
         let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
