@@ -973,6 +973,10 @@ params! {
     /// against Rapfi classical, Gomocup openings starting on the edge (17%
     /// of them): -62 without, -21 with (1 s); other openings unaffected.
     border_candidates = 1,
+    /// A stopped iteration's leader replaces the previous best whatever its
+    /// value, as Rapfi plays it (1), or only if it beats the previous
+    /// iteration's value (0).
+    partial_rapfi = 0,
     /// Histories saturate at this.
     history_max = 16899,
     /// Root late move reductions: the table's value less this.
@@ -1403,7 +1407,7 @@ impl<'a> Worker<'a> {
                 // values are too unsettled to switch on.
                 if self.root_moves[0].value > -INFINITE
                     && self.root_moves[0].pos != best.pos
-                    && self.root_moves[0].value > value
+                    && (self.p.partial_rapfi != 0 || self.root_moves[0].value > value)
                 {
                     best = self.root_moves[0].clone();
                     value = best.value;
