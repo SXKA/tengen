@@ -977,6 +977,8 @@ params! {
     /// value, as Rapfi plays it (1), or only if it beats the previous
     /// iteration's value (0). Freestyle against Rapfi classical, 2000 games
     /// a book at 1 s: balanced +1.9, Gomocup +16.6; Gomocup at 3 s even.
+    /// Renju, 2000 balanced and 3000 Gomocup games at 1 s: +41 and +20
+    /// against +43 and -6 before. Standard keeps 0 (+5.5).
     partial_rapfi = 1,
     /// Histories saturate at this.
     history_max = 16899,
@@ -1122,8 +1124,7 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0,\
-     partial_rapfi=0",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0",
     "",
     "",
 ];
@@ -1404,9 +1405,9 @@ impl<'a> Worker<'a> {
                 // best, was searched and another move now leads. Rapfi plays
                 // that leader even over a previous best that just failed low
                 // (`partial_rapfi`); in self-play at 300 ms that rule tested
-                // -14.2 +- 8.5, but against Rapfi at 1 s it gains (see the
-                // param), so standard and renju keep requiring the leader to
-                // beat the previous iteration's value until tested.
+                // -14.2 +- 8.5, but against Rapfi at 1 s it gains in freestyle
+                // and renju (see the param); standard keeps requiring the
+                // leader to beat the previous iteration's value.
                 if self.root_moves[0].value > -INFINITE
                     && self.root_moves[0].pos != best.pos
                     && (self.p.partial_rapfi != 0 || self.root_moves[0].value > value)
@@ -2672,6 +2673,7 @@ mod tests {
         assert_eq!(renju.lmp_base, defaults.lmp_base);
         assert_eq!((defaults.lmp_power, renju.lmp_power), (130, 139));
         assert_ne!(renju.rfp_margin, defaults.rfp_margin);
+        assert_eq!(renju.partial_rapfi, defaults.partial_rapfi);
     }
 
     #[test]
