@@ -779,8 +779,12 @@ params! {
     /// Rapfi does: reverse futility, razoring, null move and ProbCut then
     /// act on a search-backed estimate.
     tt_eval = 0,
-    /// Null move pruning: from this depth on (99 for none).
-    nmp_depth = 99,
+    /// Null move pruning: from this depth on (99 for none). Rapfi prunes
+    /// from depth 6 in freestyle (15 standard, 11 renju). Freestyle against
+    /// Rapfi classical with `nmp_frac` 1: at 3 s balanced +9.7 against -13.2
+    /// (1000 games each), Gomocup -42 against about -37; at 1 s balanced
+    /// -8.9 against -8.1 (2000 / 3000 games), Gomocup -11.1 against -5.2.
+    nmp_depth = 6,
     /// Null move pruning: the static evaluation must be above beta by
     /// `max(nmp_margin_base - nmp_margin_slope * depth, nmp_margin_min)`
     /// (Rapfi's freestyle margins in Tengen's units).
@@ -797,7 +801,7 @@ params! {
     nmp_reduction_scale = 14,
     /// Null move pruning: the reduction in fractions of a ply from the
     /// fractional depth, as Rapfi (1), or whole plies rounded down (0).
-    nmp_frac = 0,
+    nmp_frac = 1,
     /// Razoring: deepest depth.
     razor_depth = 3,
     /// Razoring: base margin.
@@ -1120,14 +1124,14 @@ const RULE_OVERRIDES: [&str; Rule::COUNT] = [
     // Tengen's own IIR and threat-node evaluations scored +24.0 over the
     // defaults on the balanced openings and -0.7 on the Gomocup ones
     // (+11.7 over both); in standard self-play at 1 s, +6.4 +- 9.0.
-    "threat_eval=0,iir_rapfi=0,subply_lmp=0,border_candidates=0,partial_rapfi=0",
+    "threat_eval=0,iir_rapfi=0,subply_lmp=0,border_candidates=0,partial_rapfi=0,nmp_depth=99",
     // SPSA in renju self-play (8 chains, 19200 game pairs at 300 ms); then
     // SPSA against Rapfi classical on the Gomocup renju openings moved the
     // move-count pruning (Rapfi's table by default) to prune less deep
     // (lmp_power 130 -> 139) and the history's share in reductions up.
     "rfp_margin=105,rfp_improving=129,rfp_no_tt=35,razor_base=163,razor_margin=110,futility_base=134,\
      futility_margin=108,futility_score_cap=431,fail_high_margin=16,lmr_base=121,lmr_scale=98,\
-     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0",
+     lmr_history=6300,se_reduction=60,lmp_power=139,subply_lmp=0,border_candidates=0,nmp_depth=99",
     "",
     "",
 ];
@@ -2646,6 +2650,17 @@ mod tests {
     }
 
     #[test]
+    fn only_freestyle_prunes_by_null_move() {
+        // Rapfi prunes by null move from depth 6 in freestyle but only from
+        // 15 in standard and 11 in renju; Tengen's margins are freestyle's.
+        assert_eq!((Params::default().nmp_depth, Params::default().nmp_frac), (6, 1));
+        for rule in [Rule::Standard, Rule::Renju] {
+            let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
+            assert_eq!(p.nmp_depth, 99, "{rule:?}");
+        }
+    }
+
+    #[test]
     fn every_rule_orders_moves_with_rapfis_weights() {
         for rule in [Rule::Freestyle, Rule::Standard, Rule::Renju] {
             let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
@@ -2664,7 +2679,7 @@ mod tests {
         assert_eq!((defaults.iir_rapfi, standard.iir_rapfi), (1, 0));
         let reset = over_rule(
             RULE_OVERRIDES[Rule::Standard.index()],
-            "threat_eval=1,iir_rapfi=1,subply_lmp=1,border_candidates=1,partial_rapfi=1",
+            "threat_eval=1,iir_rapfi=1,subply_lmp=1,border_candidates=1,partial_rapfi=1,nmp_depth=6",
         );
         assert_eq!(reset.unwrap(), defaults);
         let freestyle = over_rule(RULE_OVERRIDES[Rule::Freestyle.index()], "").unwrap();
