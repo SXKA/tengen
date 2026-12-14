@@ -795,6 +795,9 @@ params! {
     nmp_reduction_base = 370,
     /// See `nmp_reduction_base`.
     nmp_reduction_scale = 14,
+    /// Null move pruning: the reduction in fractions of a ply from the
+    /// fractional depth, as Rapfi (1), or whole plies rounded down (0).
+    nmp_frac = 0,
     /// Razoring: deepest depth.
     razor_depth = 3,
     /// Razoring: base margin.
@@ -1764,11 +1767,15 @@ impl<'a> Worker<'a> {
                 && static_eval >= beta
                 && self.board.stone_of(them, 0).is_some()
             {
-                let r = (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100;
+                let r = if p.nmp_frac != 0 {
+                    p.nmp_reduction_base + p.nmp_reduction_scale * fdepth / PLY
+                } else {
+                    (p.nmp_reduction_base + p.nmp_reduction_scale * depth) / 100 * PLY
+                };
                 self.move_p4[ply] = Pattern4::None;
                 self.double_ext[ply + 1] = self.double_ext[ply];
                 self.board.pass();
-                let v = -self.search::<false>(-beta, -beta + 1, fdepth - r * PLY, ply + 1, !cut_node);
+                let v = -self.search::<false>(-beta, -beta + 1, fdepth - r, ply + 1, !cut_node);
                 self.board.undo_pass();
                 if v >= beta && !self.stopped() {
                     return if v >= MATE_BOUND { beta } else { v };
