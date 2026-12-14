@@ -34,6 +34,9 @@ on:
       concurrency:
         description: Games at once per runner (empty for one per logical CPU; half that keeps engines off shared cores)
         default: ""
+      seed:
+        description: Openings' order (empty for the run's id); runs with the same seed, games and book play the same openings
+        default: ""
       book:
         description: Openings - balanced (Rapfi NNUE within 80 of even) or gomocup (the experts' tournament openings)
         type: choice
@@ -206,7 +209,8 @@ jobs:
             --rule ${{ inputs.rule }} \
             --concurrency "${{ inputs.concurrency || '$(nproc)' }}" \
             --record games.txt \
-            --seed "${{ github.run_id }}${{ matrix.shard }}" | tee -a "$GITHUB_STEP_SUMMARY"
+            --seed "${{ inputs.seed || github.run_id }}" \
+            --first-pair $(( (${{ matrix.shard }} - 1) * ((${{ inputs.games }} / 4 + 1) / 2) )) | tee -a "$GITHUB_STEP_SUMMARY"
       # The games in the log too, two lines a pair (new as Black first), so
       # they can be read where artifacts cannot be downloaded.
       - name: Games

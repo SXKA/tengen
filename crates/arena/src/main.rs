@@ -39,6 +39,10 @@ struct Options {
     /// SPRT bounds in logistic Elo; `None` plays a fixed number of games.
     sprt: Option<(f64, f64)>,
     seed: u64,
+    /// The first pair's number: pair `i` plays the opening (and random
+    /// seed) of pair `first_pair + i`, so runs sharing a seed can split one
+    /// book order without playing an opening twice.
+    first_pair: usize,
     /// Append finished games here, one per line, for tuning.
     record: Option<String>,
     /// Play the openings of this book instead of random ones.
@@ -62,6 +66,7 @@ impl Options {
             new_turn_ms: None,
             sprt: None,
             seed: 1,
+            first_pair: 0,
             record: None,
             openings: None,
             max_depth: None,
@@ -85,6 +90,7 @@ impl Options {
                 "--memory-mb" => o.memory_mb = number(value()?)?,
                 "--new-turn-ms" => o.new_turn_ms = Some(number(value()?)?),
                 "--seed" => o.seed = number(value()?)?,
+                "--first-pair" => o.first_pair = number(value()?)? as usize,
                 "--record" => o.record = Some(value()?),
                 "--openings" => o.openings = Some(value()?),
                 "--max-depth" => o.max_depth = Some(number(value()?)? as u32),
@@ -107,7 +113,7 @@ impl Options {
 
 const USAGE: &str = "usage: tengen-arena --new BRAIN --base BRAIN [--games N] [--concurrency N]
        [--size 15] [--rule freestyle|standard|renju|caro|freestyle-caro] [--turn-ms 200] [--match-ms 0]
-       [--memory-mb 160] [--new-turn-ms MS] [--sprt ELO0,ELO1] [--seed 1] [--record FILE] [--openings FILE]
+       [--memory-mb 160] [--new-turn-ms MS] [--sprt ELO0,ELO1] [--seed 1] [--first-pair 0] [--record FILE] [--openings FILE]
        [--max-depth N]";
 
 /// Pairs to play before the SPRT may stop the match.
@@ -209,10 +215,11 @@ fn main() {
                         break;
                     }
                     // Each pair's opening depends only on the seed and its
-                    // index, so a run is reproducible at any concurrency.
-                    let mut rng = Rng(options.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ index as u64);
+                    // number, so a run is reproducible at any concurrency.
+                    let pair = options.first_pair + index;
+                    let mut rng = Rng(options.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ pair as u64);
                     let opening = &match &book {
-                        Some((book, order)) => book[order[index % order.len()]].clone(),
+                        Some((book, order)) => book[order[pair % order.len()]].clone(),
                         None => opening(options.size, options.rule, &mut rng, &mut engine),
                     };
                     // The new engine plays Black in game 1 and White in game 2.
