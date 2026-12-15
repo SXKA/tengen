@@ -997,6 +997,10 @@ params! {
     /// Transposition table: each search of age costs a victim this many
     /// plies of worth.
     tt_age_weight = 4,
+    /// Transposition table: keep a deeper entry against a non-exact one
+    /// whatever search wrote it, as Rapfi (1), or only from the same search
+    /// (0).
+    tt_keep_old = 0,
     /// Time: a fixed move time stops deepening after this many thousandths
     /// of it.
     time_movetime_soft = 500,

@@ -160,6 +160,8 @@ pub struct TranspositionTable {
     keep_depth: i32,
     /// [`Params::tt_age_weight`](crate::search::Params::tt_age_weight).
     age_weight: i32,
+    /// [`Params::tt_keep_old`](crate::search::Params::tt_keep_old).
+    keep_old: bool,
 }
 
 impl TranspositionTable {
@@ -172,6 +174,7 @@ impl TranspositionTable {
             generation: AtomicU8::new(0),
             keep_depth: p.tt_keep_depth,
             age_weight: p.tt_age_weight,
+            keep_old: p.tt_keep_old != 0,
         }
     }
 
@@ -252,7 +255,7 @@ impl TranspositionTable {
                 }
                 if entry.bound != Bound::Exact
                     && old.depth > entry.depth + self.keep_depth
-                    && generation_of(data) == generation
+                    && (self.keep_old || generation_of(data) == generation)
                 {
                     return;
                 }
