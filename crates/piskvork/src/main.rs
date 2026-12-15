@@ -86,9 +86,15 @@ struct Brain {
     rule: Rule,
 }
 
+/// The table without a memory limit, in megabytes.
+const DEFAULT_HASH_MB: usize = 256;
+
 impl Brain {
     fn new() -> Brain {
-        let mut engine = Engine::new(256);
+        // A token table until the manager's limit is known (it usually comes
+        // in INFO after START): a full one here held 256 MB, and 320 at
+        // once while a 160 MB limit replaced it.
+        let mut engine = Engine::new(1);
         engine.set_threads(std::thread::available_parallelism().map_or(1, |n| n.get()));
         Brain {
             engine,
@@ -165,7 +171,16 @@ impl Brain {
     }
 
     /// Search the current position, print the move and play it.
+    /// Without a memory limit from the manager, the default table, made
+    /// only once searching is due so that no limit sent later is exceeded.
+    fn size_table(&mut self) {
+        if self.max_memory == 0 {
+            self.engine.set_hash(DEFAULT_HASH_MB);
+        }
+    }
+
     fn think(&mut self, input: &mut Input) {
+        self.size_table();
         let Some(board) = self.board.as_ref() else {
             println!("ERROR no game started");
             return;
@@ -312,6 +327,7 @@ impl Brain {
             }
             3 | 5 => {
                 // White is to move; its score decides who we want to be.
+                self.size_table();
                 let result = self.engine.search(&board, &Limits::movetime(budget), |_| {});
                 match result.best_move {
                     Some(pos) if result.value >= 0 => {
@@ -349,6 +365,7 @@ impl Brain {
     /// Three opening stones around the center, chosen so that the side to
     /// move (White) is as close to even as a short search can tell.
     fn balanced_opening(&mut self, size: usize, budget: f64) -> Vec<Pos> {
+        self.size_table();
         let c = (size / 2) as isize;
         let at = |dx: isize, dy: isize| Pos::new((c + dx) as usize, (c + dy) as usize);
         let mut candidates = Vec::new();
@@ -681,6 +698,21 @@ mod tests {
         brain.spent = 9_500.0;
         let late = brain.limits(&board).hard_ms.unwrap();
         assert!(late < fresh && late <= 500.0, "{fresh} {late}");
+    }
+
+    #[test]
+    fn the_table_stays_within_max_memory() {
+        // Before the limit arrives the table is a token one, not 256 MB.
+        let mut brain = Brain::new();
+        assert!(brain.engine.hash_megabytes() <= 2);
+        brain.apply_info("max_memory", &(160u64 << 20).to_string());
+        assert_eq!(brain.engine.hash_megabytes(), 64);
+        brain.size_table();
+        assert_eq!(brain.engine.hash_megabytes(), 64);
+        // No limit: the default, once a search is due.
+        let mut brain = Brain::new();
+        brain.size_table();
+        assert_eq!(brain.engine.hash_megabytes(), DEFAULT_HASH_MB);
     }
 
     #[test]
