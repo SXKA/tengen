@@ -295,6 +295,11 @@ impl Engine {
     }
 
     /// Resize the table, dropping its contents.
+    /// The table's size in megabytes.
+    pub fn hash_megabytes(&self) -> usize {
+        self.tt.megabytes()
+    }
+
     pub fn set_hash(&mut self, megabytes: usize) {
         if megabytes != self.tt.megabytes() {
             self.tt = Arc::new(TranspositionTable::new(megabytes));
