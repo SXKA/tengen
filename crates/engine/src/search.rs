@@ -766,6 +766,10 @@ params! {
     /// is short of, up to 3.6; none at cut nodes. 0: Tengen's, a whole ply
     /// at PV and cut nodes without a table move.
     iir_rapfi = 1,
+    /// Rapfi's internal iterative deepening (1): from 14.5 plies with no
+    /// table move, at any node, 0.71 ply less and a search of
+    /// `depth - 8.4 - 0.74 depth` (the VCF search below a ply) for one.
+    iid_rapfi = 0,
     /// Fractional depth: the extension of a single reply, in hundredths
     /// (Rapfi 110).
     ext_single = 100,
@@ -1848,6 +1852,28 @@ impl<'a> Worker<'a> {
             };
             (fdepth - (depth - iir_depth) * PLY, iir_depth)
         };
+        // Rapfi's internal iterative deepening: deep with no table move, a
+        // little less depth and a shallow search to find one.
+        let mut tt_move = tt_move;
+        if self.p.iid_rapfi != 0 && excluded == Pos::NONE && tt_move.is_none() && fdepth >= 1450 {
+            fdepth -= 71;
+            depth = (fdepth / PLY).max(1);
+            let iid = fdepth - (840 + 74 * fdepth / 100);
+            if iid > 0 {
+                self.search::<PV>(alpha, beta, iid, ply, cut_node);
+            } else {
+                self.qsearch(alpha, beta, ply, 0);
+            }
+            if self.stopped() {
+                return 0;
+            }
+            tt_move = self
+                .shared
+                .tt
+                .probe(key)
+                .and_then(|e| e.best_move)
+                .filter(|&m| self.board.is_empty(m));
+        }
 
         let mut list = std::mem::take(&mut self.lists[ply]);
         let kind = movegen::generate(&mut self.board, &mut list);
