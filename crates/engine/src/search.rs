@@ -850,6 +850,17 @@ params! {
     /// Fail-high reduction: static evaluation above beta by this much per
     /// ply.
     fail_high_margin = 19,
+    /// When a fail high is likely, a four after our four two plies back is
+    /// extended a ply, as in Rapfi (1), or searched as any four (0).
+    fail_high_four_ext = 0,
+    /// Off the PV where the opponent has an open three, return the
+    /// quiescence search instead of searching the defences, below this
+    /// depth in hundredths of a ply (Rapfi: 260) or when alpha is above
+    /// `razor_threat_alpha`, as Rapfi does (its static evaluation is unset
+    /// there, so its razoring always fires); 0 never.
+    razor_threat_depth = 0,
+    /// See `razor_threat_depth`: Rapfi's 2765, in our units.
+    razor_threat_alpha = 4750,
     /// First aspiration window half-width.
     aspiration = 18,
     /// Aspiration windows from this depth on.
@@ -948,6 +959,9 @@ params! {
     alpha_reduce_min = 2,
     /// See `alpha_reduce_min`: below this depth.
     alpha_reduce_max = 12,
+    /// See `alpha_reduce_min`: only while the raised alpha is within this
+    /// of even (Rapfi: 2000 of its units, 3436 of ours; 0: up to mates).
+    alpha_reduce_cap = 0,
     /// Quiescence: at most this many plies.
     qsearch_plies = 24,
     /// Quiescence: after this many plies (at least 4), plain fours only
@@ -1713,6 +1727,19 @@ impl<'a> Worker<'a> {
         if self.p.quick_win != 0 && opp_fives == 0 && self.wins_in_five(us, them) {
             return mate_in(ply + 5);
         }
+        // Rapfi leaves the evaluation unset where the opponent has an open
+        // three, so its razoring there always fires below 2.6 plies: off
+        // the PV it returns its VCF search rather than try the defences.
+        if self.p.razor_threat_depth > 0
+            && !PV
+            && excluded == Pos::NONE
+            && opp_fives == 0
+            && self.board.p4_count(them, Pattern4::BFlex4) > 0
+            && (alpha < MATE_BOUND || tte.is_none())
+            && (fdepth < self.p.razor_threat_depth || alpha > self.p.razor_threat_alpha)
+        {
+            return self.qsearch(alpha, alpha + 1, ply, 0);
+        }
         let board = &self.board;
 
         let static_eval = if in_threat {
@@ -2074,7 +2101,16 @@ impl<'a> Worker<'a> {
                 // At most a ply, as a singular extension.
                 extension = extension.min(PLY);
             }
-            let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY;
+            // Rapfi's other half of the fail-high reduction: a second four
+            // in a row is extended.
+            let fail_high_extension = (self.p.fail_high_four_ext != 0
+                && likely_fail_high
+                && ply >= 2
+                && self.board.p4(pos, us) >= Pattern4::EBlock4
+                && self.move_p4[ply - 2] >= Pattern4::EBlock4
+                && ply < self.extension_limit()) as i32
+                * PLY;
+            let new_fdepth = fdepth - PLY + extension - fail_high_reduction * PLY + fail_high_extension;
 
             self.move_p4[ply] = self.board.p4(pos, us);
             self.shared.tt.prefetch(self.board.hash_after(pos));
@@ -2188,7 +2224,12 @@ impl<'a> Worker<'a> {
                     alpha = v;
                     // Once a move has raised alpha, the rest are searched a
                     // ply shallower, as in Rapfi.
-                    if depth > self.p.alpha_reduce_min && depth < self.p.alpha_reduce_max && v.abs() < MATE_BOUND {
+                    let cap = if self.p.alpha_reduce_cap > 0 {
+                        self.p.alpha_reduce_cap
+                    } else {
+                        MATE_BOUND
+                    };
+                    if depth > self.p.alpha_reduce_min && depth < self.p.alpha_reduce_max && v.abs() < cap {
                         depth -= 1;
                         fdepth -= PLY;
                     }
