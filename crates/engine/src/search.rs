@@ -861,6 +861,12 @@ params! {
     razor_threat_depth = 0,
     /// See `razor_threat_depth`: Rapfi's 2765, in our units.
     razor_threat_alpha = 4750,
+    /// Reverse futility skips a node whose side to move made fours on both
+    /// of its last two moves, as Rapfi (1), or not (0).
+    rfp_four_guard = 0,
+    /// Futility pruning spares moves making two open twos or two blocked
+    /// threes (1), as Rapfi has no such pruning, or only threes (0).
+    futility_keep_twos = 0,
     /// First aspiration window half-width.
     aspiration = 18,
     /// Aspiration windows from this depth on.
@@ -1782,6 +1788,10 @@ impl<'a> Worker<'a> {
             if depth <= p.rfp_depth
                 && beta > -MATE_BOUND
                 && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta
+                && !(p.rfp_four_guard != 0
+                    && ply >= 4
+                    && self.move_p4[ply - 2] >= Pattern4::EBlock4
+                    && self.move_p4[ply - 4] >= Pattern4::EBlock4)
             {
                 return static_eval;
             }
@@ -2022,7 +2032,13 @@ impl<'a> Worker<'a> {
             {
                 continue;
             }
-            if !PV && !in_threat && !tactical && best > -MATE_BOUND && move_count > 1 {
+            if !PV
+                && !in_threat
+                && !tactical
+                && best > -MATE_BOUND
+                && move_count > 1
+                && (self.p.futility_keep_twos == 0 || self.board.p4(pos, us) < Pattern4::JFlex2x2)
+            {
                 // Futility pruning of quiet moves near the leaves.
                 let p = &self.p;
                 if depth <= p.futility_depth && static_eval + p.futility_margin(depth, m.score) <= alpha {
