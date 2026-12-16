@@ -4,8 +4,12 @@
 //! ```text
 //! tengen-spsa --brain target/release/pbrain-tengen --spec tuning/spsa.txt \
 //!     [--pairs 10000] [--minutes 300] [--turn-ms 50] [--rule freestyle] \
-//!     [--concurrency N] [--seed 1]
+//!     [--concurrency N] [--seed 1] [--openings quiet|sharp|mixed]
 //! ```
+//!
+//! Openings are balanced quiet ones by default; `sharp` draws them like the
+//! Gomocup experts' (close stones, threes allowed, one side possibly
+//! ahead), and `mixed` alternates the two.
 //!
 //! Each step perturbs every parameter by ±c at random, plays a pair of games
 //! (same opening, colors swapped) between the two perturbed versions, and
@@ -21,12 +25,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tengen_arena::game::{Settings, play_game};
-use tengen_arena::openings::{Rng, opening};
+use tengen_arena::openings::{Rng, opening, sharp_opening};
 use tengen_arena::record::Outcome;
 use tengen_engine::{Engine, Rule};
 
 const USAGE: &str = "usage: tengen-spsa --brain PATH --spec FILE [--pairs 10000] [--minutes 300] [--turn-ms 50]
-       [--rule freestyle] [--size 15] [--concurrency N] [--seed 1]";
+       [--rule freestyle] [--size 15] [--concurrency N] [--seed 1] [--openings quiet|sharp|mixed]";
 
 /// One tuned parameter.
 #[derive(Clone, Debug)]
@@ -109,6 +113,10 @@ fn main() {
     let rule = flag("--rule").map_or(Rule::Freestyle, |r| {
         Rule::parse(&r).unwrap_or_else(|| fail(format!("unknown rule {r}")))
     });
+    let openings = flag("--openings").unwrap_or_else(|| "quiet".into());
+    if !["quiet", "sharp", "mixed"].contains(&openings.as_str()) {
+        fail(format!("unknown --openings {openings}"));
+    }
     let settings = Settings {
         size: number("--size", 15) as usize,
         rule,
@@ -151,7 +159,12 @@ fn main() {
                     };
                     let plus = format!("{brain} --params {}", params_text(&params, &shifted(1.0)));
                     let minus = format!("{brain} --params {}", params_text(&params, &shifted(-1.0)));
-                    let stones = opening(settings.size, settings.rule, &mut rng, &mut engine);
+                    let sharp = openings == "sharp" || openings == "mixed" && k % 2 == 1;
+                    let stones = if sharp {
+                        sharp_opening(settings.size, settings.rule, &mut rng, &mut engine)
+                    } else {
+                        opening(settings.size, settings.rule, &mut rng, &mut engine)
+                    };
                     // Wins minus losses of the plus side over the pair.
                     let points = |outcome: Outcome, plus_black: bool| match (outcome, plus_black) {
                         (Outcome::Draw, _) => 0,

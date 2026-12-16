@@ -50,6 +50,32 @@ pub fn opening(size: usize, rule: Rule, rng: &mut Rng, engine: &mut Engine) -> V
     }
 }
 
+/// A random opening like the Gomocup experts' freestyle ones: four to six
+/// stones close together near the center, threes allowed, and one side
+/// possibly well ahead (a short search judges it within 350, so no win is
+/// already forced).
+pub fn sharp_opening(size: usize, rule: Rule, rng: &mut Rng, engine: &mut Engine) -> Vec<Pos> {
+    let center = size / 2;
+    loop {
+        let stones = 4 + rng.below(3);
+        let mut board = Board::with_rule(size, rule);
+        let mut moves = Vec::new();
+        while moves.len() < stones {
+            let (x, y) = (center - 4 + rng.below(9), center - 4 + rng.below(9));
+            let pos = Pos::new(x, y);
+            let near = moves.is_empty() || board.is_candidate(pos);
+            if near && board.is_legal(pos) {
+                board.play(pos);
+                moves.push(pos);
+            }
+        }
+        let value = engine.search(&board, &Limits::depth(6), |_| {}).value;
+        if value.abs() <= 350 {
+            return moves;
+        }
+    }
+}
+
 /// Openings from a book file: one per line, moves as `X,Y` separated by
 /// spaces; anything after a `;`, blank lines and `#` comments are ignored.
 pub fn load_book(path: &str) -> Result<Vec<Vec<Pos>>, String> {

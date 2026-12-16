@@ -30,6 +30,11 @@ on:
         type: choice
         options: [freestyle, standard, renju, caro, freestyle-caro]
         default: freestyle
+      openings:
+        description: Openings (quiet balanced ones, sharp Gomocup-like ones, or mixed)
+        type: choice
+        options: [quiet, sharp, mixed]
+        default: quiet
 
 permissions:
   contents: read
@@ -89,6 +94,7 @@ jobs:
             --minutes ${{ inputs.minutes }} \
             --turn-ms ${{ inputs.turn_ms }} \
             --rule ${{ inputs.rule }} \
+            --openings ${{ inputs.openings }} \
             --concurrency "$(nproc)" \
             --seed "${{ github.run_id }}${{ matrix.chain }}" | tee result.md
       - uses: actions/upload-artifact@v7
