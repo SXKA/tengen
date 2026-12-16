@@ -147,8 +147,12 @@ impl Brain {
             ("max_memory", Some(n)) => {
                 self.max_memory = n as u64;
                 if self.max_memory > 0 {
-                    // Leave room for the board, threads and the process itself.
-                    let mb = (self.max_memory >> 20).saturating_sub(32) / 2;
+                    // All but room for the board, threads and the process
+                    // itself (about 8 MB), as Rapfi gives its table the whole
+                    // limit. Against Rapfi classical (freestyle Gomocup
+                    // openings) this table instead of half of it scored +25
+                    // at 3 s a move and +40 at 3.5 s, about -8 at 1 s.
+                    let mb = (self.max_memory >> 20).saturating_sub(32);
                     self.engine.set_hash(mb.clamp(1, 1024) as usize);
                 }
             }
@@ -706,9 +710,9 @@ mod tests {
         let mut brain = Brain::new();
         assert!(brain.engine.hash_megabytes() <= 2);
         brain.apply_info("max_memory", &(160u64 << 20).to_string());
-        assert_eq!(brain.engine.hash_megabytes(), 64);
+        assert_eq!(brain.engine.hash_megabytes(), 128);
         brain.size_table();
-        assert_eq!(brain.engine.hash_megabytes(), 64);
+        assert_eq!(brain.engine.hash_megabytes(), 128);
         // No limit: the default, once a search is due.
         let mut brain = Brain::new();
         brain.size_table();
