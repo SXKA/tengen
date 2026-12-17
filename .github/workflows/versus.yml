@@ -38,9 +38,9 @@ on:
         description: Openings' order (empty for the run's id); runs with the same seed, games and book play the same openings
         default: ""
       book:
-        description: Openings - balanced (Rapfi NNUE within 80 of even) or gomocup (the experts' tournament openings)
+        description: Openings - balanced (Rapfi NNUE within 80 of even), gomocup (the experts' tournament openings) or conversion (Gomocup-game positions where the side to move leads)
         type: choice
-        options: [balanced, gomocup]
+        options: [balanced, gomocup, conversion]
         default: balanced
       size:
         description: Board size
@@ -193,6 +193,7 @@ jobs:
           # The chosen book for the rule and size, when there is one.
           book="crates/arena/openings/${{ inputs.rule }}-${{ inputs.size }}.txt"
           [ "${{ inputs.book }}" = gomocup ] && book="crates/arena/openings/gomocup/${{ inputs.rule }}-${{ inputs.size }}.txt"
+          [ "${{ inputs.book }}" = conversion ] && book="crates/arena/openings/conversion/${{ inputs.rule }}-${{ inputs.size }}.txt"
           openings=""
           [ -f "$book" ] && openings="--openings $book"
           odds=""
