@@ -40,7 +40,7 @@ on:
       book:
         description: Openings - balanced (Rapfi NNUE within 80 of even), gomocup (the experts' tournament openings) or conversion (Gomocup-game positions where the side to move leads)
         type: choice
-        options: [balanced, gomocup, conversion, middlegame]
+        options: [balanced, gomocup, conversion, middlegame, early]
         default: balanced
       size:
         description: Board size
@@ -195,6 +195,7 @@ jobs:
           [ "${{ inputs.book }}" = gomocup ] && book="crates/arena/openings/gomocup/${{ inputs.rule }}-${{ inputs.size }}.txt"
           [ "${{ inputs.book }}" = conversion ] && book="crates/arena/openings/conversion/${{ inputs.rule }}-${{ inputs.size }}.txt"
           [ "${{ inputs.book }}" = middlegame ] && book="crates/arena/openings/middlegame/${{ inputs.rule }}-${{ inputs.size }}.txt"
+          [ "${{ inputs.book }}" = early ] && book="crates/arena/openings/early/${{ inputs.rule }}-${{ inputs.size }}.txt"
           openings=""
           [ -f "$book" ] && openings="--openings $book"
           odds=""
