@@ -93,8 +93,14 @@ impl Brain {
         let _ = self.stdin.flush();
     }
 
-    /// Tell the brain the opponent's move and read its answer.
+    /// Tell the brain the opponent's move and read its answer. With
+    /// `ARENA_TURN_DELAY_MS` set, wait that long first: Rapfi can hang for
+    /// good when a move reaches it the instant it has answered (as when
+    /// Rapfi plays Rapfi and both see a mate in a few milliseconds).
     pub fn turn(&mut self, pos: Pos) -> Result<Pos, BrainError> {
+        if let Some(ms) = std::env::var("ARENA_TURN_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         self.send(&format!("TURN {},{}", pos.x(), pos.y()));
         self.read_move()
     }

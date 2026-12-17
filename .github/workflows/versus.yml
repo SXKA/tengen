@@ -199,6 +199,9 @@ jobs:
           odds=""
           [ "${{ inputs.players }}" = tengen ] && [ -n "${{ inputs.tengen_turn_ms }}" ] && odds="--new-turn-ms ${{ inputs.tengen_turn_ms }}"
           [ -n "${{ inputs.max_depth }}" ] && odds="$odds --max-depth ${{ inputs.max_depth }}"
+          # Rapfi can hang when its opponent answers within microseconds,
+          # which only another Rapfi does: give it a moment.
+          [ "${{ inputs.players }}" = tengen ] || export ARENA_TURN_DELAY_MS=30
           target/release/tengen-arena $openings $odds \
             --new "$new" \
             --base "$base" \
