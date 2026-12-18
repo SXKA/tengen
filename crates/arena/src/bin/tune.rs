@@ -1166,6 +1166,7 @@ fn fit(paths: &[&str], epochs: usize, per_code: bool, lambda: f64) -> Weights {
             unit: 0,
             forbidden_value: None,
             forbidden_order: false,
+            white: None,
         };
         let valid_loss = loss(&codes, &valid, &as_params(&weights));
         eprintln!(

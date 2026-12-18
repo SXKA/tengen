@@ -44,6 +44,7 @@ pub enum Gen {
 /// [`cross_context`]).
 #[inline]
 pub fn move_score(board: &Board, pos: Pos, us: Color, values: &CellValues, context: Option<PolicyContext>) -> i32 {
+    let values = values.side(us);
     let them = us.opponent();
     // Taking a cell where Black may not play takes nothing from Black.
     let forbidden = values.forbidden_order()
@@ -86,6 +87,7 @@ pub fn policy_context(board: &Board) -> PolicyContext {
 /// nothing for it.
 #[inline]
 pub fn cross_context(board: &Board, values: &CellValues) -> Option<PolicyContext> {
+    let values = values.side(board.side_to_move());
     if !values.has_cross() {
         return None;
     }

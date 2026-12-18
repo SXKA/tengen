@@ -130,6 +130,12 @@ pub struct Weights {
     /// Under renju, whether White's move ordering ignores what Black would
     /// build on a cell where Black may not play.
     pub forbidden_order: bool,
+    /// White's own tables, blend and readout, as Rapfi's renju model has
+    /// (written as lines prefixed `white.`): the tables above are then
+    /// Black's, each side's cells take that side's values, and the threat
+    /// term, blend, readout and move ordering are the side to move's.
+    /// `None`: both sides use the tables above.
+    pub white: Option<Box<Weights>>,
 }
 
 /// What the position demands, for the move-ordering cross table.
@@ -288,6 +294,7 @@ impl Factored {
             unit: 0,
             forbidden_value: None,
             forbidden_order: false,
+            white: None,
         }
     }
 }
@@ -311,6 +318,13 @@ impl Weights {
     /// starting with `#` are comments. Missing move-ordering tables get
     /// their defaults, a missing window table zeros.
     pub fn parse(text: &str) -> Result<Weights, String> {
+        let white_lines: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("white.")).collect();
+        let white = if white_lines.is_empty() {
+            None
+        } else {
+            let white = Weights::parse(&white_lines.join("\n")).map_err(|e| format!("white: {e}"))?;
+            Some(Box::new(white))
+        };
         let mut pcode = None;
         let mut pcode_late = None;
         let mut threat = None;
@@ -326,7 +340,7 @@ impl Weights {
         for line in text
             .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("white."))
         {
             let mut words = line.split_whitespace();
             let name = words.next().unwrap_or_default();
@@ -380,6 +394,7 @@ impl Weights {
             },
             forbidden_value: forbidden_value.map(|v| v[0]),
             forbidden_order: forbidden_order.is_some_and(|v| v[0] != 0),
+            white,
             pcode,
         })
     }
@@ -410,6 +425,11 @@ impl std::fmt::Display for Weights {
         }
         if self.forbidden_order {
             writeln!(f, "forbidden_order 1")?;
+        }
+        if let Some(white) = &self.white {
+            for line in white.to_string().lines().filter(|l| !l.starts_with('#')) {
+                writeln!(f, "white.{line}")?;
+            }
         }
         Ok(())
     }
@@ -460,9 +480,20 @@ pub struct CellValues {
     forbidden_value: Option<i32>,
     /// [`Weights::forbidden_order`].
     forbidden_order: bool,
+    /// White's tables, from [`Weights::white`].
+    white: Option<Box<CellValues>>,
 }
 
 impl CellValues {
+    /// The tables for `color`'s cells, and for `color` as the side to move.
+    #[inline]
+    pub fn side(&self, color: Color) -> &CellValues {
+        match (&self.white, color) {
+            (Some(white), Color::White) => white,
+            _ => self,
+        }
+    }
+
     /// Tables for the weights in use under `rule`: the built-in ones unless
     /// [`install`] chose others.
     #[inline]
@@ -496,6 +527,7 @@ impl CellValues {
             raw_values: (weights.unit != 0).then(|| raw_values(weights.unit, &weights.readout)),
             forbidden_value: weights.forbidden_value,
             forbidden_order: weights.forbidden_order,
+            white: weights.white.as_ref().map(|w| Box::new(CellValues::new(w))),
             cross_active: weights
                 .policy_cross
                 .chunks(Pattern4::COUNT * Pattern4::COUNT)
@@ -594,7 +626,7 @@ pub fn threat_mask(board: &Board, us: Color) -> usize {
 /// Static evaluation from the side to move's point of view.
 #[inline]
 pub fn evaluate(board: &Board) -> Value {
-    let values = board.values();
+    let values = board.values().side(board.side_to_move());
     let Some(weights) = values.blend else {
         let (current, _, threat) = terms(board, false);
         return match &values.raw_values {
@@ -650,7 +682,7 @@ fn raw_values(unit: i32, readout: &[i32]) -> Box<[i32]> {
 fn terms(board: &Board, previous: bool) -> (i32, i32, i32) {
     let us = board.side_to_move();
     let them = us.opponent();
-    let values = board.values();
+    let values = board.values().side(us);
     let (mine, theirs) = (board.open_windows(us), board.open_windows(them));
     let (mut window_early, mut window_late) = (0, 0);
     for k in 0..WINDOW_KINDS {

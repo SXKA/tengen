@@ -1156,6 +1156,11 @@ impl Board {
     /// Black may not play can take [`eval::CellValues::forbidden_value`].
     #[inline]
     fn cell_value(&self, c: usize, code: PatternCode, p4: Pattern4, values: &eval::CellValues) -> (i32, i32) {
+        let values = values.side(if c == Color::Black.index() {
+            Color::Black
+        } else {
+            Color::White
+        });
         match values.forbidden_value() {
             Some(v) if self.renju && c == Color::Black.index() && p4 == Pattern4::Forbidden => (v, v),
             _ => (values.value(code), values.value_late(code)),
@@ -1390,6 +1395,7 @@ impl Board {
             let p4 = tables.pattern4(code);
             cell.pcode[c] = code;
             cell.p4[c] = p4;
+            let values = values.side(if c == 0 { Color::Black } else { Color::White });
             self.value[c] += values.value(code) - values.value(old_code);
             self.value_late[c] += values.value_late(code) - values.value_late(old_code);
             self.p4_count[c][old_p4 as usize] -= 1;
