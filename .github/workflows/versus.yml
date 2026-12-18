@@ -65,6 +65,9 @@ on:
       tengen_args:
         description: Extra arguments for Tengen, e.g. --params name=value,... (empty for none)
         default: ""
+      rapfi_model:
+        description: For rapfi-candidates, a classical model in this repository for the candidate copy (standard knots set to freestyle's)
+        default: ""
       rapfi_candidates:
         description: Rapfi's candidate range (empty for its configuration's, square3_line4)
         type: choice
@@ -95,6 +98,11 @@ jobs:
         with:
           repository: dhbloo/rapfi-networks
           path: networks
+      - uses: actions/checkout@v7
+        if: inputs.rapfi_model != ''
+        with:
+          path: repo
+          sparse-checkout: tuning
       - name: Build Rapfi
         run: |
           cmake -S rapfi/Rapfi -B build -DCMAKE_BUILD_TYPE=Release \
@@ -121,6 +129,10 @@ jobs:
               sed -i "s/^default_candidate_range = .*/default_candidate_range = \"$range\"/" "$config"
               grep -q "^default_candidate_range = \"$range\"" "$config"
             done
+            if [ -n "${{ inputs.rapfi_model }}" ]; then
+              cp "repo/${{ inputs.rapfi_model }}" dist/classical-cand/model260809.bin
+              sed -i "s/^value_readout_knots_standard = .*/value_readout_knots_standard = [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536, 4.91760799866031, 7.3644430081849706]/" dist/classical-cand/config.toml
+            fi
           fi
           {
             echo '### Rapfi'
