@@ -1,6 +1,10 @@
 """Convert Rapfi's classical freestyle model into a Tengen weights file.
 
-Usage: python3 scripts/rapfi_weights.py MODEL.bin BASE_WEIGHTS.txt OUT.txt
+Usage: python3 scripts/rapfi_weights.py MODEL.bin BASE_WEIGHTS.txt OUT.txt [RULE]
+
+RULE is freestyle (the default) or standard: which of the model's tables,
+blends and readout knots to convert (renju's need a table per colour,
+which Tengen's weights cannot hold yet).
 
 MODEL.bin is a Rapfi classical model (LZ4 stream, e.g. model260809.bin from
 https://github.com/dhbloo/rapfi). The move-ordering tables are Rapfi's
@@ -27,13 +31,19 @@ PATTERNS = ["DEAD", "OL", "B1", "F1", "B2", "F2", "F2A", "F2B", "B3", "B3S", "F3
 # Rapfi's freestyle blend of the current pattern value, the one before the last
 # move and the threat term (eval/eval.cpp), and its value readout knots
 # (value_readout_knots in config.toml), which the model file does not hold.
-BLEND = [149, 106, 267]
-READOUT = [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536,
-           4.91760799866031, 7.3644430081849706]
+BLEND = {"freestyle": [149, 106, 267], "standard": [155, 116, 268]}
+READOUT = {
+    "freestyle": [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536,
+                  4.91760799866031, 7.3644430081849706],
+    "standard": [0.0, 0.5376945460648732, 1.2355266357499173, 2.82156114592412,
+                 5.68564079623083, 7.323674507742356],
+}
+# The model's table slot for each rule (renju has one per colour after).
+SLOT = {"freestyle": 0, "standard": 1}
 # Rapfi's freestyle blend of a cell's self-attack, self-defence, opponent-attack
 # and opponent-defence scores into its move score, in 256ths
 # (ClassicalPolicyBlendWeights in eval/classicalpolicy.h).
-POLICY_BLEND = [235, 264, -25, 121]
+POLICY_BLEND = {"freestyle": [235, 264, -25, 121], "standard": [292, 265, 14, 16]}
 # Rapfi's Pattern4 values without its FORBID, as stored in the model's cross
 # table, and Tengen's Pattern4 count (with Forbidden after None).
 CROSS_PATTERNS, PATTERN4_COUNT = 13, 14
@@ -47,7 +57,8 @@ def codes(n):
     return out
 
 
-def main(model, base, out):
+def main(model, base, out, rule="freestyle"):
+    slot = SLOT[rule]
     data = lz4.frame.decompress(open(model, "rb").read())
     sf = struct.unpack_from("<d", data, 0)[0]
     rc = codes(len(PATTERNS))
@@ -55,12 +66,15 @@ def main(model, base, out):
     evals = struct.unpack_from(f"<{4 * pn}h", data, 8)
     off = 8 + 8 * pn
     threats = struct.unpack_from(f"<{4 * 2048}h", data, off)
-    ev = evals[:pn]  # freestyle slot
-    th = threats[:2048]
+    ev = evals[slot * pn:(slot + 1) * pn]
+    th = threats[slot * 2048:(slot + 1) * 2048]
     ol, dead = PATTERNS.index("OL"), PATTERNS.index("DEAD")
+    # Freestyle's table never sees an overline (it makes five there), so
+    # overline codes take the dead line's value; standard's has its own.
+    fold = (lambda p: dead if p == ol else p) if rule == "freestyle" else (lambda p: p)
     pcode = [0] * pn
     for t, c in rc.items():
-        pcode[c] = ev[rc[tuple(sorted(dead if p == ol else p for p in t))]]
+        pcode[c] = ev[rc[tuple(sorted(fold(p) for p in t))]]
     threat = [0] * 8192
     for m in range(8192):
         b = lambda i: (m >> i) & 1
@@ -73,12 +87,12 @@ def main(model, base, out):
     # by context. The quiet and forbidden rows stay zero.
     off += 4 * 2048 * 2
     scores = struct.unpack_from(f"<{4 * pn * 2}h", data, off)
-    own = lambda c: scores[2 * c]
-    opp = lambda c: scores[2 * c + 1]
-    w_sa, w_sd, w_oa, w_od = POLICY_BLEND
+    own = lambda c: scores[2 * (slot * pn + c)]
+    opp = lambda c: scores[2 * (slot * pn + c) + 1]
+    w_sa, w_sd, w_oa, w_od = POLICY_BLEND[rule]
     # Overline codes take the dead line's scores, as in pcode above: Rapfi's
     # freestyle tables never see one, but the other rules use these tables.
-    as_dead = [rc[tuple(sorted(dead if p == ol else p for p in t))] for t in sorted(rc, key=rc.get)]
+    as_dead = [rc[tuple(sorted(fold(p) for p in t))] for t in sorted(rc, key=rc.get)]
     policy_own = [round((w_sa * own(as_dead[c]) + w_od * opp(as_dead[c])) / 256) for c in range(pn)]
     policy_opp = [round((w_sd * opp(as_dead[c]) + w_oa * own(as_dead[c])) / 256) for c in range(pn)]
     off += 4 * pn * 4
@@ -89,7 +103,7 @@ def main(model, base, out):
     cross = struct.unpack_from(f"<{4 * contexts * CROSS_PATTERNS ** 2}h", data, off + 32)
     to_p4 = lambda i: i + (i >= 1)  # skip Tengen's Forbidden
     policy_cross = [0] * (6 * PATTERN4_COUNT ** 2)
-    i = 0  # freestyle slot
+    i = slot * contexts * CROSS_PATTERNS ** 2
     for ctx in range(contexts):
         for s in range(CROSS_PATTERNS):
             for o in range(CROSS_PATTERNS):
@@ -99,7 +113,7 @@ def main(model, base, out):
     keep = [l for l in open(base).read().splitlines()
             if l.split(" ", 1)[0] in ("forbidden_value", "forbidden_order")]
     with open(out, "w") as f:
-        f.write("# Freestyle evaluation converted from Rapfi's classical model\n")
+        f.write(f"# {rule.capitalize()} evaluation converted from Rapfi's classical model\n")
         f.write("# (https://github.com/dhbloo/rapfi, GPL-3.0) by scripts/rapfi_weights.py,\n")
         f.write(f"# in Rapfi's raw units (scaling factor {sf:.5f}).\n")
         f.write("pcode " + " ".join(map(str, pcode)) + "\n")
@@ -108,8 +122,8 @@ def main(model, base, out):
         f.write("policy_own " + " ".join(map(str, policy_own)) + "\n")
         f.write("policy_opp " + " ".join(map(str, policy_opp)) + "\n")
         f.write("policy_cross " + " ".join(map(str, policy_cross)) + "\n")
-        f.write("blend " + " ".join(map(str, BLEND)) + "\n")
-        f.write("readout " + " ".join(str(round(1e6 * x)) for x in READOUT) + "\n")
+        f.write("blend " + " ".join(map(str, BLEND[rule])) + "\n")
+        f.write("readout " + " ".join(str(round(1e6 * x)) for x in READOUT[rule]) + "\n")
         f.write(f"unit {round(1e6 * sf)}\n")
         for l in keep:
             f.write(l + "\n")
@@ -117,4 +131,4 @@ def main(model, base, out):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:5])
