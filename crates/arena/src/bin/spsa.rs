@@ -4,12 +4,17 @@
 //! ```text
 //! tengen-spsa --brain target/release/pbrain-tengen --spec tuning/spsa.txt \
 //!     [--pairs 10000] [--minutes 300] [--turn-ms 50] [--rule freestyle] \
-//!     [--concurrency N] [--seed 1]
+//!     [--concurrency N] [--seed 1] [--opponent PATH] [--openings FILE]
 //! ```
 //!
 //! Each step perturbs every parameter by ±c at random, plays a pair of games
 //! (same opening, colors swapped) between the two perturbed versions, and
-//! moves the parameters toward the side that scored better. Steps run in
+//! moves the parameters toward the side that scored better. With
+//! `--opponent`, both versions instead play that brain from the same opening
+//! with the same color (alternating by step), and the parameters move toward
+//! the version that scored better against it: tuning for one opponent rather
+//! than for self-play. `--openings` takes the openings from a book (in
+//! random order) instead of making random ones. Steps run in
 //! parallel, each from the parameters current when it starts. The spec file
 //! has one line per parameter: `name start min max c_end r_end`, where
 //! `c_end` is the perturbation and `r_end` the learning rate at the last
@@ -21,12 +26,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tengen_arena::game::{Settings, play_game};
-use tengen_arena::openings::{Rng, opening};
+use tengen_arena::openings::{Rng, load_book, opening};
 use tengen_arena::record::Outcome;
 use tengen_engine::{Engine, Rule};
 
 const USAGE: &str = "usage: tengen-spsa --brain PATH --spec FILE [--pairs 10000] [--minutes 300] [--turn-ms 50]
-       [--rule freestyle] [--size 15] [--concurrency N] [--seed 1]";
+       [--rule freestyle] [--size 15] [--concurrency N] [--seed 1] [--opponent PATH] [--openings FILE]";
 
 /// One tuned parameter.
 #[derive(Clone, Debug)]
@@ -118,6 +123,8 @@ fn main() {
         turn_override: None,
         max_depth: None,
     };
+    let opponent = flag("--opponent");
+    let book = flag("--openings").map(|path| load_book(&path).unwrap_or_else(|e| fail(e)));
     let text = std::fs::read_to_string(&spec).unwrap_or_else(|e| fail(format!("{spec}: {e}")));
     let params = parse_spec(&text, pairs).unwrap_or_else(|e| fail(e));
 
@@ -151,19 +158,44 @@ fn main() {
                     };
                     let plus = format!("{brain} --params {}", params_text(&params, &shifted(1.0)));
                     let minus = format!("{brain} --params {}", params_text(&params, &shifted(-1.0)));
-                    let stones = opening(settings.size, settings.rule, &mut rng, &mut engine);
+                    let stones = match &book {
+                        Some(book) => book[rng.below(book.len())].clone(),
+                        None => opening(settings.size, settings.rule, &mut rng, &mut engine),
+                    };
                     // Wins minus losses of the plus side over the pair.
                     let points = |outcome: Outcome, plus_black: bool| match (outcome, plus_black) {
                         (Outcome::Draw, _) => 0,
                         (Outcome::BlackWins, true) | (Outcome::WhiteWins, false) => 1,
                         _ => -1,
                     };
-                    let g1 = play_game(&settings, &plus, &minus, &stones);
-                    let g2 = play_game(&settings, &minus, &plus, &stones);
-                    if let Some(e) = g1.2.as_ref().or(g2.2.as_ref()) {
-                        eprintln!("pair {k}: {e}");
-                    }
-                    let result = (points(g1.0, true) + points(g2.0, false)) as f64;
+                    let result = match &opponent {
+                        None => {
+                            let g1 = play_game(&settings, &plus, &minus, &stones);
+                            let g2 = play_game(&settings, &minus, &plus, &stones);
+                            if let Some(e) = g1.2.as_ref().or(g2.2.as_ref()) {
+                                eprintln!("pair {k}: {e}");
+                            }
+                            points(g1.0, true) + points(g2.0, false)
+                        }
+                        Some(opponent) => {
+                            // Each version against the opponent with the same
+                            // color; the plus version's points minus the minus
+                            // version's.
+                            let black = k.is_multiple_of(2);
+                            let game = |me: &str| {
+                                let g = if black {
+                                    play_game(&settings, me, opponent, &stones)
+                                } else {
+                                    play_game(&settings, opponent, me, &stones)
+                                };
+                                if let Some(e) = &g.2 {
+                                    eprintln!("pair {k}: {e}");
+                                }
+                                points(g.0, black)
+                            };
+                            game(&plus) - game(&minus)
+                        }
+                    } as f64;
 
                     let mut v = values.lock().unwrap();
                     for ((p, value), s) in params.iter().zip(v.iter_mut()).zip(&signs) {
@@ -191,10 +223,11 @@ fn main() {
     let (_, done) = score.into_inner().unwrap();
     println!("## SPSA\n");
     println!(
-        "{done} game pairs, rule {}, {} ms a move, {:.0} minutes.\n",
+        "{done} game pairs, rule {}, {} ms a move, {:.0} minutes{}.\n",
         settings.rule,
         settings.turn_ms,
-        started.elapsed().as_secs_f64() / 60.0
+        started.elapsed().as_secs_f64() / 60.0,
+        opponent.as_ref().map_or(String::new(), |o| format!(", against {o}"))
     );
     println!("| parameter | start | tuned |");
     println!("|---|---|---|");
