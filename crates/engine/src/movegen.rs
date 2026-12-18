@@ -15,6 +15,8 @@
 //! Under renju rules Black's forbidden moves are never generated, and a
 //! five that can only be blocked on a forbidden point wins.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::board::{Board, Color, Pos};
 use crate::eval::{CellValues, PolicyContext};
 use crate::pattern::{Pattern, Pattern4, Tables};
@@ -148,11 +150,38 @@ pub fn generate(board: &mut Board, moves: &mut Vec<ScoredMove>) -> Gen {
     }
     if forbids(board) {
         moves.retain(|m| board.p4(m.pos, us) != Pattern4::Forbidden || !board.is_forbidden(m.pos));
+    } else if us == Color::White && board.rule() == Rule::Renju && WHITE_SPARES_FORBIDDEN.load(Ordering::Relaxed) {
+        spare_forbidden(board, moves);
     }
     if moves.is_empty() {
         fallback(board, moves);
     }
     Gen::Moves { forced: false }
+}
+
+/// Whether White leaves Black's forbidden cells alone; see [`spare_forbidden`].
+static WHITE_SPARES_FORBIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Set whether White's quiet moves skip the cells where Black may not play.
+pub fn set_white_spares_forbidden(on: bool) {
+    WHITE_SPARES_FORBIDDEN.store(on, Ordering::Relaxed);
+}
+
+/// Under renju, drop White's moves onto cells forbidden to Black that make
+/// nothing for White (below a three): Black can never take such a cell, so
+/// filling it only spares Black. Near the end of a full board it is what
+/// lets White win, as Black is left with nothing but forbidden cells. All
+/// moves are kept if none would be left.
+fn spare_forbidden(board: &mut Board, moves: &mut Vec<ScoredMove>) {
+    let all = moves.clone();
+    moves.retain(|m| {
+        board.p4(m.pos, Color::White) >= Pattern4::HFlex3
+            || board.p4(m.pos, Color::Black) != Pattern4::Forbidden
+            || !board.is_forbidden(m.pos)
+    });
+    if moves.is_empty() {
+        *moves = all;
+    }
 }
 
 /// Whether the side to move has forbidden moves.

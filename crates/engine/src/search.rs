@@ -328,6 +328,7 @@ impl Engine {
     pub fn search(&mut self, board: &Board, limits: &Limits, mut on_info: impl FnMut(&Info)) -> SearchResult {
         self.stop.store(false, Relaxed);
         self.tt.new_search();
+        crate::movegen::set_white_spares_forbidden(params_for(board.rule()).spare_forbidden != 0);
         let shared = Arc::new(Shared {
             tt: Arc::clone(&self.tt),
             stop: Arc::clone(&self.stop),
@@ -790,6 +791,9 @@ params! {
     /// (1000 games each), Gomocup -42 against about -37; at 1 s balanced
     /// -8.9 against -8.1 (2000 / 3000 games), Gomocup -11.1 against -5.2.
     nmp_depth = 6,
+    /// Under renju, White's quiet moves skip cells forbidden to Black
+    /// (1), or not (0); see movegen's `spare_forbidden`.
+    spare_forbidden = 0,
     /// Null move pruning: the static evaluation must be above beta by
     /// `max(nmp_margin_base - nmp_margin_slope * depth, nmp_margin_min)`
     /// (Rapfi's freestyle margins in Tengen's units).
