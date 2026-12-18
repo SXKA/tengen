@@ -38,7 +38,7 @@ on:
       book:
         description: Openings - random balanced ones, or a book (balanced, or the Gomocup experts')
         type: choice
-        options: [random, balanced, gomocup]
+        options: [random, balanced, gomocup, derived]
         default: random
 
 permissions:
@@ -140,6 +140,7 @@ jobs:
           case "${{ inputs.book }}" in
             balanced) extra="$extra --openings repo/crates/arena/openings/${{ inputs.rule }}-15.txt" ;;
             gomocup) extra="$extra --openings repo/crates/arena/openings/gomocup/${{ inputs.rule }}-15.txt" ;;
+            derived) extra="$extra --openings repo/crates/arena/openings/derived/${{ inputs.rule }}-15.txt" ;;
           esac
           dist/tengen-spsa $extra \
             --brain dist/pbrain-tengen \
