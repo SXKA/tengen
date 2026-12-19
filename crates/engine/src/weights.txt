@@ -10,5 +10,5 @@ policy_cross 0 0 0 0 0 0 0 0 0 27 27 21 25 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 blend 149 106 267
 readout 0 665556 1314760 2653986 4917608 7364443
 unit 116371498
-forbidden_value 0
+forbidden_value -30
 forbidden_order 1
