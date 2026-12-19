@@ -302,6 +302,9 @@ impl Engine {
 
     pub fn set_hash(&mut self, megabytes: usize) {
         if megabytes != self.tt.megabytes() {
+            // Free the old table first: both at once could pass a memory
+            // limit.
+            self.tt = Arc::new(TranspositionTable::new(1));
             self.tt = Arc::new(TranspositionTable::new(megabytes));
         }
     }

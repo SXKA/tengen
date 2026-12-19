@@ -89,6 +89,12 @@ struct Brain {
 /// The table without a memory limit, in megabytes.
 const DEFAULT_HASH_MB: usize = 256;
 
+/// Below this many milliseconds a move, the table is half of what the
+/// memory limit allows. Against Rapfi classical (freestyle, Gomocup
+/// openings) the whole limit's table scored about -15 against half of it at
+/// 1 s a move, and +15 at 3 s.
+const FULL_TABLE_TURN_MS: f64 = 2000.0;
+
 impl Brain {
     fn new() -> Brain {
         // A token table until the manager's limit is known (it usually comes
@@ -138,23 +144,19 @@ impl Brain {
     fn apply_info(&mut self, key: &str, value: &str) {
         let number = value.trim().parse::<f64>().ok();
         match (key.to_ascii_lowercase().as_str(), number) {
-            ("timeout_turn", Some(n)) => self.timeout_turn = n,
+            ("timeout_turn", Some(n)) => {
+                self.timeout_turn = n;
+                self.resize_table();
+            }
             ("timeout_match", Some(n)) => {
                 self.timeout_match = n;
                 self.match_unlimited = n <= 0.0;
+                self.resize_table();
             }
             ("time_left", Some(n)) => self.time_left = Some(n),
             ("max_memory", Some(n)) => {
                 self.max_memory = n as u64;
-                if self.max_memory > 0 {
-                    // All but room for the board, threads and the process
-                    // itself (about 8 MB), as Rapfi gives its table the whole
-                    // limit. Against Rapfi classical (freestyle Gomocup
-                    // openings) this table instead of half of it scored +25
-                    // at 3 s a move and +40 at 3.5 s, about -8 at 1 s.
-                    let mb = (self.max_memory >> 20).saturating_sub(32);
-                    self.engine.set_hash(mb.clamp(1, 1024) as usize);
-                }
+                self.resize_table();
             }
             ("rule", Some(n)) => {
                 // The continuous-game bit needs nothing more than accepting
@@ -180,6 +182,44 @@ impl Brain {
     fn size_table(&mut self) {
         if self.max_memory == 0 {
             self.engine.set_hash(DEFAULT_HASH_MB);
+        } else {
+            self.resize_table();
+        }
+    }
+
+    /// Under a memory limit, the table for it and the time a move gets, at
+    /// once (so the limit holds from the start); nothing without a limit.
+    fn resize_table(&mut self) {
+        if self.max_memory > 0 {
+            self.engine.set_hash(self.table_megabytes());
+        }
+    }
+
+    /// The table under the memory limit: all of it but room for the board,
+    /// threads and the process itself (about 8 MB), as Rapfi gives its table
+    /// the whole limit, or half of that when moves are short.
+    fn table_megabytes(&self) -> usize {
+        let full = ((self.max_memory >> 20).saturating_sub(32) as usize).clamp(1, 1024);
+        if self.typical_turn_ms() >= FULL_TABLE_TURN_MS {
+            full
+        } else {
+            (full / 2).max(1)
+        }
+    }
+
+    /// Milliseconds a move usually gets: the turn limit, and with a game
+    /// clock no more than a share of it. From the settings alone, not the
+    /// time left, so the table keeps its size through a game.
+    fn typical_turn_ms(&self) -> f64 {
+        let turn = if self.timeout_turn > 0.0 {
+            self.timeout_turn
+        } else {
+            100.0
+        };
+        if self.match_unlimited || self.timeout_match <= 0.0 {
+            turn
+        } else {
+            turn.min(self.timeout_match / 25.0)
         }
     }
 
@@ -713,6 +753,24 @@ mod tests {
         assert_eq!(brain.engine.hash_megabytes(), 128);
         brain.size_table();
         assert_eq!(brain.engine.hash_megabytes(), 128);
+        // Short moves get half of it, long ones all, whatever the order.
+        brain.apply_info("timeout_turn", "1000");
+        assert_eq!(brain.engine.hash_megabytes(), 64);
+        brain.apply_info("timeout_turn", "3000");
+        assert_eq!(brain.engine.hash_megabytes(), 128);
+        brain.apply_info("timeout_match", "30000");
+        assert_eq!(brain.engine.hash_megabytes(), 64);
+        brain.apply_info("timeout_match", "0");
+        assert_eq!(brain.engine.hash_megabytes(), 128);
+        // Time left does not change the size mid-game.
+        brain.apply_info("timeout_match", "180000");
+        brain.apply_info("time_left", "5000");
+        brain.size_table();
+        assert_eq!(brain.engine.hash_megabytes(), 128);
+        let mut brain = Brain::new();
+        brain.apply_info("timeout_turn", "1000");
+        brain.apply_info("max_memory", &(160u64 << 20).to_string());
+        assert_eq!(brain.engine.hash_megabytes(), 64);
         // No limit: the default, once a search is due.
         let mut brain = Brain::new();
         brain.size_table();
