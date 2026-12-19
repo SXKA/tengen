@@ -65,6 +65,9 @@ on:
       tengen_args:
         description: Extra arguments for Tengen, e.g. --params name=value,... (empty for none)
         default: ""
+      rapfi_model:
+        description: A classical model in this repository for the classical Rapfi (every rule's knots set to freestyle's)
+        default: ""
       rapfi_candidates:
         description: Rapfi's candidate range (empty for its configuration's, square3_line4)
         type: choice
@@ -95,6 +98,11 @@ jobs:
         with:
           repository: dhbloo/rapfi-networks
           path: networks
+      - uses: actions/checkout@v7
+        if: inputs.rapfi_model != ''
+        with:
+          path: repo
+          sparse-checkout: tuning
       - name: Build Rapfi
         run: |
           cmake -S rapfi/Rapfi -B build -DCMAKE_BUILD_TYPE=Release \
@@ -120,6 +128,15 @@ jobs:
             for config in $configs; do
               sed -i "s/^default_candidate_range = .*/default_candidate_range = \"$range\"/" "$config"
               grep -q "^default_candidate_range = \"$range\"" "$config"
+            done
+          fi
+          if [ -n "${{ inputs.rapfi_model }}" ]; then
+            for d in dist/classical dist/classical-cand; do
+              [ -d "$d" ] || continue
+              cp "repo/${{ inputs.rapfi_model }}" "$d/model260809.bin"
+              K="[0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536, 4.91760799866031, 7.3644430081849706]"
+              sed -i -E "s/^(value_readout_knots_(standard|renju_black|renju_white)) = .*/\1 = $K/" "$d/config.toml"
+              grep knots "$d/config.toml"
             done
           fi
           {
