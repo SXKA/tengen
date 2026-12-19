@@ -435,6 +435,40 @@ pub fn install(weights: &Weights) -> Result<(), String> {
         .map_err(|_| "evaluation weights are already in use".to_string())
 }
 
+/// `weights` with the evaluation's search parameters (`eval_*`, for
+/// tuning) applied; the defaults leave them unchanged.
+fn with_params(mut weights: Weights, p: &crate::search::Params) -> Weights {
+    let scale = |v: &mut i32, permille: i32| *v = (*v as i64 * permille as i64 / 1000) as i32;
+    if weights.blend.len() == 3 {
+        for (v, s) in weights.blend.iter_mut().zip([p.eval_blend_cur, p.eval_blend_prev, p.eval_blend_threat]) {
+            scale(v, s);
+        }
+    }
+    if weights.readout.len() == READOUT_KNOTS.len() {
+        let knots = [p.eval_readout_1, p.eval_readout_2, p.eval_readout_3, p.eval_readout_4, p.eval_readout_5];
+        for (v, s) in weights.readout[1..].iter_mut().zip(knots) {
+            scale(v, s);
+        }
+    }
+    for v in weights.pcode_late.iter_mut() {
+        scale(v, p.eval_late);
+    }
+    let window = [
+        p.eval_window_0,
+        p.eval_window_1,
+        p.eval_window_2,
+        p.eval_window_3,
+        p.eval_window_4,
+        p.eval_window_5,
+        p.eval_window_6,
+        p.eval_window_7,
+    ];
+    for (v, w) in weights.window.iter_mut().zip(window) {
+        *v += w;
+    }
+    weights
+}
+
 /// The tables in the form the board and search use them.
 pub struct CellValues {
     values: Box<[i32; PCODE_COUNT]>,
@@ -470,7 +504,8 @@ impl CellValues {
         if let Some(values) = INSTALLED.get() {
             return values;
         }
-        BUILT_IN[rule.index()].get_or_init(|| CellValues::new(&Weights::built_in(rule)))
+        BUILT_IN[rule.index()]
+            .get_or_init(|| CellValues::new(&with_params(Weights::built_in(rule), crate::search::params_for(rule))))
     }
 
     /// Tables for arbitrary weights.

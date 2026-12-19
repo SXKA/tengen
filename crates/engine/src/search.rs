@@ -790,6 +790,44 @@ params! {
     /// (1000 games each), Gomocup -42 against about -37; at 1 s balanced
     /// -8.9 against -8.1 (2000 / 3000 games), Gomocup -11.1 against -5.2.
     nmp_depth = 6,
+    /// Built-in evaluation, in thousandths of the weights' own value: the
+    /// blend's weight of the pattern value now (for tuning the evaluation;
+    /// 1000 keeps the weights as they are).
+    eval_blend_cur = 1000,
+    /// See `eval_blend_cur`: the pattern value before the last move.
+    eval_blend_prev = 1000,
+    /// See `eval_blend_cur`: the threat term.
+    eval_blend_threat = 1000,
+    /// See `eval_blend_cur`: the readout's output at its first knot.
+    eval_readout_1 = 1000,
+    /// See `eval_readout_1`.
+    eval_readout_2 = 1000,
+    /// See `eval_readout_1`.
+    eval_readout_3 = 1000,
+    /// See `eval_readout_1`.
+    eval_readout_4 = 1000,
+    /// See `eval_readout_1`.
+    eval_readout_5 = 1000,
+    /// See `eval_blend_cur`: the late pattern values (blended in over the
+    /// first `PHASE_PLIES` stones).
+    eval_late = 1000,
+    /// Built-in evaluation: the open-window weights (early for one to four
+    /// stones, then late), in the weights' units, added to theirs.
+    eval_window_0 = 0,
+    /// See `eval_window_0`.
+    eval_window_1 = 0,
+    /// See `eval_window_0`.
+    eval_window_2 = 0,
+    /// See `eval_window_0`.
+    eval_window_3 = 0,
+    /// See `eval_window_0`.
+    eval_window_4 = 0,
+    /// See `eval_window_0`.
+    eval_window_5 = 0,
+    /// See `eval_window_0`.
+    eval_window_6 = 0,
+    /// See `eval_window_0`.
+    eval_window_7 = 0,
     /// Null move pruning: the static evaluation must be above beta by
     /// `max(nmp_margin_base - nmp_margin_slope * depth, nmp_margin_min)`
     /// (Rapfi's freestyle margins in Tengen's units).

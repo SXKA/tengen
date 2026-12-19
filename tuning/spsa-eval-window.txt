@@ -1,0 +1,13 @@
+# Evaluation parameters for tengen-spsa: name start min max c_end r_end.
+# The open-window weights Rapfi's evaluation lacks: per five-cell window
+# still open to the side to move, less the opponent's, by how many stones
+# it holds (one to four), early in the game then late, in the weights'
+# raw units. Starting from none, for tuning against Rapfi classical.
+eval_window_0         0   -30    30     3     0.02
+eval_window_1         0   -30    30     3     0.02
+eval_window_2         0   -30    30     3     0.02
+eval_window_3         0   -30    30     3     0.02
+eval_window_4         0   -30    30     3     0.02
+eval_window_5         0   -30    30     3     0.02
+eval_window_6         0   -30    30     3     0.02
+eval_window_7         0   -30    30     3     0.02

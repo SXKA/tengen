@@ -1,0 +1,15 @@
+# Evaluation parameters for tengen-spsa: name start min max c_end r_end.
+# The built-in evaluation's blend weights (pattern value now, before the
+# last move, threat term), the readout curve's outputs at its five knots
+# and the late pattern values, each in thousandths of the weights' own
+# value. For tuning against Rapfi classical, which shares the evaluation:
+# an evaluation of its own is what standard and renju gain from.
+eval_blend_cur     1000   600  1400    50     0.02
+eval_blend_prev    1000   500  1500    60     0.02
+eval_blend_threat  1000   600  1400    50     0.02
+eval_readout_1     1000   700  1300    40     0.02
+eval_readout_2     1000   700  1300    40     0.02
+eval_readout_3     1000   700  1300    40     0.02
+eval_readout_4     1000   700  1300    40     0.02
+eval_readout_5     1000   700  1300    40     0.02
+eval_late          1000   600  1400    50     0.02
