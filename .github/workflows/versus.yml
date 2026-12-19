@@ -66,7 +66,7 @@ on:
         description: Extra arguments for Tengen, e.g. --params name=value,... (empty for none)
         default: ""
       rapfi_model:
-        description: For rapfi-candidates, a classical model in this repository for the candidate copy (standard knots set to freestyle's)
+        description: For rapfi-candidates, a classical model in this repository for the candidate copy (every rule's knots set to freestyle's)
         default: ""
       rapfi_candidates:
         description: Rapfi's candidate range (empty for its configuration's, square3_line4)
@@ -131,7 +131,9 @@ jobs:
             done
             if [ -n "${{ inputs.rapfi_model }}" ]; then
               cp "repo/${{ inputs.rapfi_model }}" dist/classical-cand/model260809.bin
-              sed -i "s/^value_readout_knots_standard = .*/value_readout_knots_standard = [0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536, 4.91760799866031, 7.3644430081849706]/" dist/classical-cand/config.toml
+              K="[0.0, 0.6655556577647762, 1.3147595695713945, 2.6539860186512536, 4.91760799866031, 7.3644430081849706]"
+              sed -i -E "s/^(value_readout_knots_(standard|renju_black|renju_white)) = .*/\1 = $K/" dist/classical-cand/config.toml
+              grep knots dist/classical-cand/config.toml
             fi
           fi
           {
