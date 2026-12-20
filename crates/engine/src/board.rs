@@ -1335,22 +1335,33 @@ impl Board {
         tables: &Tables,
         values: &eval::CellValues,
     ) {
-        let reach = if LARGE { 5 } else { 4 };
         for (dir, delta) in DELTA.into_iter().enumerate() {
-            for side in [-1isize, 1] {
-                let mut q = slot(pos) as isize;
-                for _ in 0..reach {
-                    q += side * delta;
-                    // Off-board cells, padding included, are never empty.
-                    if self.cells[q as usize].stone != EMPTY {
-                        continue;
-                    }
-                    let next = Pos((q as usize - slot(Pos(0))) as u16);
-                    if LARGE {
-                        self.update_direction::<JOURNAL>(next, dir, tables, values);
-                    } else {
-                        self.update_direction_small::<JOURNAL>(next, dir, tables, values);
-                    }
+            let (line, at) = self.line_of(pos, dir);
+            let black = self.lines[0][dir][line];
+            let white = self.lines[1][dir][line];
+            let block = self.edges[dir][line] | self.walls[dir][line];
+            // Bit PAD is pos. Walk only empty neighbours on this line,
+            // excluding pos even when a stone is being removed.
+            let reach = if LARGE { 5 } else { 4 };
+            let window = ((1u32 << (2 * reach + 1)) - 1) << (PAD - reach);
+            let mask = window & !(1 << PAD);
+            let mut empty = mask & !((black | white | block) >> at);
+            while empty != 0 {
+                let bit = empty.trailing_zeros() as usize;
+                empty &= empty - 1;
+                let offset = bit as isize - PAD as isize;
+                let next = Pos((pos.index() as isize + offset * delta) as u16);
+                if LARGE {
+                    self.update_direction::<JOURNAL>(next, dir, tables, values);
+                } else {
+                    // An on-board neighbour is at least PAD bits from
+                    // the start. Its freestyle window has radius four.
+                    let shift = at + bit - reach;
+                    let new = [
+                        tables.line(black >> shift, (white | block) >> shift),
+                        tables.line(white >> shift, (black | block) >> shift),
+                    ];
+                    self.update_direction_small::<JOURNAL>(next, dir, tables, values, new);
                 }
             }
         }
@@ -1365,12 +1376,8 @@ impl Board {
         dir: usize,
         tables: &Tables,
         values: &eval::CellValues,
+        new: [Pattern; 2],
     ) {
-        let (line, at) = self.line_of(pos, dir);
-        let black = self.lines[0][dir][line] >> (at + 1);
-        let white = self.lines[1][dir][line] >> (at + 1);
-        let block = (self.edges[dir][line] | self.walls[dir][line]) >> (at + 1);
-        let new = [tables.line(black, white | block), tables.line(white, black | block)];
         let i = slot(pos);
         let old = self.cells[i];
         if old.pattern[0].get(dir) == new[0] && old.pattern[1].get(dir) == new[1] {
@@ -1951,6 +1958,26 @@ pub(crate) mod tests {
         board.undo_pass();
         board.play(cells[cells.len() - 1]);
         assert!(board.is_full());
+    }
+
+    #[test]
+    fn incremental_patterns_at_edges_with_walls() {
+        for rule in Rule::ALL {
+            for size in [5, 15, MAX_SIZE] {
+                let hi = size - 1;
+                let mut board = Board::with_rule(size, rule);
+                board.place_wall(Pos::new(1, 1));
+                board.place_wall(Pos::new(hi - 1, 1));
+                for (x, y) in [(0, 0), (hi, hi), (hi, 0), (0, hi), (2, 2)] {
+                    board.play(Pos::new(x, y));
+                    assert_consistent(&board);
+                }
+                while board.ply() > 0 {
+                    board.undo();
+                    assert_consistent(&board);
+                }
+            }
+        }
     }
 
     #[test]
