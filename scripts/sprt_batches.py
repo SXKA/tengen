@@ -99,9 +99,15 @@ SPRT [{e0:g}, {e1:g}]: LLR {llr:.2f} (bounds {-BOUND:.2f}, {BOUND:.2f}), {status
     return summary, plan(limit, shards, totals) if more else None
 
 
+def engine_command(options, side):
+    # workflow_dispatch can omit optional inputs with empty defaults.
+    args = options.get(f"{side}_args", "")
+    return f"dist/{side} {args}".rstrip()
+
+
 def play(options, job):
-    cmd = ["dist/arena", "--new", "dist/new " + options["new_args"],
-           "--base", "dist/base " + options["base_args"], "--games", str(job["games"]),
+    cmd = ["dist/arena", "--new", engine_command(options, "new"),
+           "--base", engine_command(options, "base"), "--games", str(job["games"]),
            "--first-pair", str(job["first"]), "--seed", os.environ["GITHUB_RUN_ID"],
            "--rule", options["rule"], "--turn-ms", options["turn_ms"],
            "--match-ms", options["match_ms"], "--concurrency", str(len(os.sched_getaffinity(0)))]

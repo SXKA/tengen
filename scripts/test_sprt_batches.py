@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import re
 
-from sprt_batches import BATCH, MAX_BATCHES, initial, pool, statistics
+from sprt_batches import BATCH, MAX_BATCHES, engine_command, initial, pool, statistics
 
 
 def options(games=4000, shards=16):
@@ -27,6 +27,16 @@ def reports(state, outcome=0):
 
 
 class TestBatches(unittest.TestCase):
+    def test_optional_engine_args(self):
+        opts = options()
+        for side in ("new", "base"):
+            self.assertEqual(engine_command(opts, side), f"dist/{side}")
+        opts.update(new_args="--params lmr_base=80", base_args="")
+        self.assertEqual(engine_command(opts, "new"), "dist/new --params lmr_base=80")
+        self.assertEqual(engine_command(opts, "base"), "dist/base")
+        opts.update(base_args="--params lmr_base=90")
+        self.assertEqual(engine_command(opts, "base"), "dist/base --params lmr_base=90")
+
     def test_split_and_cap(self):
         for shards in (4, 8, 12, 16):
             for cap in (2, 798, 800, 802, 2410, 4000, 16000):
