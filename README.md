@@ -104,8 +104,17 @@ target/release/tengen-arena --new path/to/new/pbrain-tengen --base path/to/old/p
     --games 4000 --turn-ms 100 --sprt 0,10
 ```
 
-The **SPRT** workflow in GitHub Actions runs the same test between a branch and `master`, under any rule. The
-**Tune** workflow plays self-play games with `tengen-tune` under a chosen rule, fits new evaluation weights and
+In GitHub Actions, **SPRT (parallel)** compares the selected branch with `base` (default `master`).
+Pin the base commit for a reproducible match. Set `games` to an even limit between 2 and 16,000.
+Every batch assigns up to 400 opening pairs across the runners, with one shared seed and disjoint
+pair indices. After all shards finish, the workflow checks the cumulative log-likelihood ratio.
+With the default 0 and +5 Elo hypotheses, both error rates are 5% and the bounds are ±2.944.
+The first boundary crossing stops the run. Read the last batch summary for H1, H0 or an
+inconclusive result at the limit. A green workflow alone does not imply H1. A missing shard,
+a game error or inconsistent counts invalidate the run. Run SPRT before long Rapfi matches
+to keep runners available. The fixed-length Rapfi comparisons still play every scheduled game.
+
+The **Tune** workflow plays self-play games with `tengen-tune` under a chosen rule, fits new evaluation weights and
 checks them against the current ones; each rule can have its own weights (`crates/engine/src/weights-RULE.txt`,
 falling back to the freestyle `weights.txt`). The **Versus Rapfi** workflow builds
 [Rapfi](https://github.com/dhbloo/rapfi) and plays a fixed match against it, with its NNUE and with its classical

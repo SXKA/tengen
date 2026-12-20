@@ -1,12 +1,7 @@
 name: SPRT (parallel)
 
-# Play this branch against another ref on many machines at once: each shard
-# plays a fixed share of the games, then the results are pooled and the SPRT
-# bounds are checked once on the total. Checking only at the end makes the
-# test a little more conservative than the sequential one. Start it from the
-# Actions tab. new_args and base_args are passed to each engine, so a change
-# of parameters (--params name=value,...) or candidates (--candidates RANGE)
-# can be tested from master without a branch.
+# Build once and run complete 800-game waves. A verdict emits the next
+# shard plan only while the accumulated SPRT is undecided and below cap.
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +15,7 @@ on:
         description: H1 Elo
         default: "5"
       games:
-        description: Games in all, split evenly between the shards
+        description: Maximum games (even, 2–16000). Check after each 800 games.
         default: "16000"
       shards:
         description: Machines to play on (at most 16)
@@ -62,6 +57,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      next: ${{ steps.plan.outputs.next }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,114 +70,176 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
+      - name: Plan the first batch
+        id: plan
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          mkdir dist
+          printf '%s' "$INPUTS" > dist/options.json
+          cp new/scripts/sprt_batches.py dist/
+          python3 dist/sprt_batches.py plan
+          {
+            echo "Candidate $(git -C new rev-parse HEAD), base $(git -C base rev-parse HEAD)"
+            echo "Seed $GITHUB_RUN_ID"
+            echo '```json'
+            jq . dist/options.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build both versions
         run: |
           cargo build --release --manifest-path new/Cargo.toml -p tengen-piskvork -p tengen-arena
           cargo build --release --manifest-path base/Cargo.toml -p tengen-piskvork
-          mkdir dist
           cp new/target/release/pbrain-tengen dist/new
           cp new/target/release/tengen-arena dist/arena
           cp base/target/release/pbrain-tengen dist/base
-          book="new/crates/arena/openings/${{ inputs.rule }}-15.txt"
-          [ "${{ inputs.book }}" = gomocup ] && book="new/crates/arena/openings/gomocup/${{ inputs.rule }}-15.txt"
-          [ -f "$book" ] && cp "$book" dist/openings.txt
-          true
+          rule=$(jq -r .rule dist/options.json)
+          book="new/crates/arena/openings/$rule-15.txt"
+          [ "$(jq -r .book dist/options.json)" = gomocup ] && book="new/crates/arena/openings/gomocup/$rule-15.txt"
+          if [ -f "$book" ]; then cp "$book" dist/openings.txt; fi
       - uses: actions/upload-artifact@v7
         with:
           name: binaries
           path: dist
 
-  shards:
-    runs-on: ubuntu-latest
-    outputs:
-      list: ${{ steps.list.outputs.list }}
-    steps:
-      - id: list
-        run: echo "list=[$(seq -s, 1 ${{ inputs.shards }})]" >> "$GITHUB_OUTPUT"
+  # A static dependency chain avoids keeping runners idle at a barrier.
+  # Keep the number of slots in sync with MAX_BATCHES in sprt_batches.py.
+  batch1:
+    needs: build
+    if: needs.build.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.build.outputs.next }}
 
-  play:
-    needs: [build, shards]
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.shards.outputs.list) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 340
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: binaries
-          path: dist
-      - name: Play
-        run: |
-          chmod +x dist/new dist/base dist/arena
-          openings=""
-          [ -f dist/openings.txt ] && openings="--openings dist/openings.txt"
-          # Games come in pairs (colours swapped), so keep each share even.
-          games=$(( ${{ inputs.games }} / ${{ inputs.shards }} / 2 * 2 ))
-          dist/arena $openings \
-            --new "dist/new ${{ inputs.new_args }}" \
-            --base "dist/base ${{ inputs.base_args }}" \
-            --games "$games" \
-            --turn-ms ${{ inputs.turn_ms }} \
-            --match-ms ${{ inputs.match_ms }} \
-            --rule ${{ inputs.rule }} \
-            --concurrency "$(nproc)" \
-            --seed "${{ github.run_id }}${{ matrix.shard }}" | tee result.md
-      - uses: actions/upload-artifact@v7
-        with:
-          name: result-${{ matrix.shard }}
-          path: result.md
+  batch2:
+    needs: batch1
+    if: needs.batch1.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch1.outputs.next }}
 
-  verdict:
-    needs: play
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: result-*
-          path: results
-      - name: Pool the shards
-        env:
-          ELO0: ${{ inputs.elo0 }}
-          ELO1: ${{ inputs.elo1 }}
-          NEW_ARGS: ${{ inputs.new_args }}
-          BASE_ARGS: ${{ inputs.base_args }}
-        run: |
-          python3 - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
-          # Same statistics as crates/arena/src/sprt.rs: pentanomial pair
-          # scores, normal approximation of the generalized SPRT.
-          import glob, math, os, re
-          counts, wins, draws, losses, shards = [0] * 5, 0, 0, 0, 0
-          for path in sorted(glob.glob("results/*/result.md")):
-              m = re.search(r"\| (\d+) \| (\d+) \| (\d+) \| (\d+) \| [^|]+\| \[([\d, ]+)\] \|", open(path).read())
-              if not m:
-                  continue
-              shards += 1
-              wins, draws, losses = wins + int(m[2]), draws + int(m[3]), losses + int(m[4])
-              counts = [a + int(b) for a, b in zip(counts, m[5].split(","))]
-          c = [x + 1e-3 for x in counts]
-          n = sum(c)
-          mean = sum(x * i / 4 for i, x in enumerate(c)) / n
-          var = sum(x * (i / 4 - mean) ** 2 for i, x in enumerate(c)) / n
-          elo_of = lambda s: -400 * math.log10(1 / min(max(s, 1e-6), 1 - 1e-6) - 1)
-          score_of = lambda e: 1 / (1 + 10 ** (-e / 400))
-          margin = 1.96 * math.sqrt(var / n)
-          elo, err = elo_of(mean), (elo_of(mean + margin) - elo_of(mean - margin)) / 2
-          e0, e1 = float(os.environ["ELO0"]), float(os.environ["ELO1"])
-          s0, s1 = score_of(e0), score_of(e1)
-          llr = n * (s1 - s0) * (2 * mean - s0 - s1) / (2 * var)
-          lower, upper = math.log(0.05 / 0.95), math.log(0.95 / 0.05)
-          verdict = ("H1 accepted: the new version is stronger" if llr >= upper
-                     else "H0 accepted: no improvement" if llr <= lower else "inconclusive")
-          print("## Tengen arena, pooled\n")
-          print(f"{shards} shards, turn ${{ inputs.turn_ms }} ms, match ${{ inputs.match_ms }} ms, rule ${{ inputs.rule }}\n")
-          for name in ("NEW_ARGS", "BASE_ARGS"):
-              if os.environ.get(name):
-                  print(f"{name.split('_')[0].lower()} engine: `{os.environ[name]}`\n")
-          print("| games | wins | draws | losses | Elo (95%) | pentanomial |")
-          print("|---|---|---|---|---|---|")
-          print(f"| {wins + draws + losses} | {wins} | {draws} | {losses} | {elo:+.1f} ± {err:.1f} | {counts} |")
-          print(f"\nSPRT [{e0:g}, {e1:g}]: LLR {llr:.2f} (bounds {lower:.2f}, {upper:.2f}), {verdict}")
-          EOF
+  batch3:
+    needs: batch2
+    if: needs.batch2.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch2.outputs.next }}
+
+  batch4:
+    needs: batch3
+    if: needs.batch3.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch3.outputs.next }}
+
+  batch5:
+    needs: batch4
+    if: needs.batch4.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch4.outputs.next }}
+
+  batch6:
+    needs: batch5
+    if: needs.batch5.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch5.outputs.next }}
+
+  batch7:
+    needs: batch6
+    if: needs.batch6.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch6.outputs.next }}
+
+  batch8:
+    needs: batch7
+    if: needs.batch7.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch7.outputs.next }}
+
+  batch9:
+    needs: batch8
+    if: needs.batch8.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch8.outputs.next }}
+
+  batch10:
+    needs: batch9
+    if: needs.batch9.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch9.outputs.next }}
+
+  batch11:
+    needs: batch10
+    if: needs.batch10.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch10.outputs.next }}
+
+  batch12:
+    needs: batch11
+    if: needs.batch11.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch11.outputs.next }}
+
+  batch13:
+    needs: batch12
+    if: needs.batch12.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch12.outputs.next }}
+
+  batch14:
+    needs: batch13
+    if: needs.batch13.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch13.outputs.next }}
+
+  batch15:
+    needs: batch14
+    if: needs.batch14.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch14.outputs.next }}
+
+  batch16:
+    needs: batch15
+    if: needs.batch15.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch15.outputs.next }}
+
+  batch17:
+    needs: batch16
+    if: needs.batch16.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch16.outputs.next }}
+
+  batch18:
+    needs: batch17
+    if: needs.batch17.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch17.outputs.next }}
+
+  batch19:
+    needs: batch18
+    if: needs.batch18.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch18.outputs.next }}
+
+  batch20:
+    needs: batch19
+    if: needs.batch19.outputs.next != ''
+    uses: ./.github/workflows/sprt-batch.yml
+    with:
+      state: ${{ needs.batch19.outputs.next }}

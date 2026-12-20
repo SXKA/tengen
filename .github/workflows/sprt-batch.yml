@@ -1,0 +1,58 @@
+name: SPRT batch
+on:
+  workflow_call:
+    inputs:
+      state:
+        type: string
+        required: true
+    outputs:
+      next:
+        value: ${{ jobs.verdict.outputs.next }}
+
+permissions:
+  contents: read
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.state).work }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+          path: dist
+      - name: Play the assigned pairs
+        env:
+          JOB: ${{ toJSON(matrix) }}
+        run: |
+          chmod +x dist/new dist/base dist/arena
+          python3 dist/sprt_batches.py play
+      - uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ fromJSON(inputs.state).batch }}-${{ matrix.id }}
+          path: ${{ matrix.id }}.md
+          if-no-files-found: error
+          overwrite: true
+
+  verdict:
+    needs: play
+    runs-on: ubuntu-latest
+    outputs:
+      next: ${{ steps.pool.outputs.next }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-${{ fromJSON(inputs.state).batch }}-*
+          path: results
+          merge-multiple: true
+      - id: pool
+        env:
+          STATE: ${{ inputs.state }}
+        run: python3 dist/sprt_batches.py pool
