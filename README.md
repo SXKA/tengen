@@ -45,11 +45,12 @@ The engine follows the design of strong classical gomoku engines, in particular
 
 - **Bitboard lines.** Stones are kept as one bitmask per color, direction and line. The window around any cell is a
   shift away.
-- **Pattern tables.** A 2¹⁸-entry table classifies every 9-cell window into one of 13 line patterns (open three,
+- **Pattern tables.** A 2¹⁸-entry table classifies each 9-cell window by its line pattern (open three,
   four, and so on). The other rules look one cell further, to tell a five from an overline and, in caro, a stone
-  from the board edge, with 2²⁰-entry tables per rule and color. Each empty cell caches its patterns for both colors,
-  an order-independent code of the four, and their combination class (four-three, double three, ...). Placing a
-  stone updates only the cells along its four lines.
+  from the board edge, with 2²⁰-entry tables per rule and color. For each color, an empty cell packs four
+  line patterns into a 16-bit index, four bits per direction. This indexes a table of order-independent pattern codes.
+  The cell caches that code and its combination class (four-three, double three, ...). Placing a stone updates only
+  the cells along its four lines.
 - **Renju.** Overlines and double fours are read straight from the tables. A double three is forbidden only if both
   threes can become straight fours by moves that are not forbidden themselves; that is checked by trying the moves,
   recursively. Black never plays a forbidden point, and White wins when a four can only be blocked on one.
@@ -109,6 +110,11 @@ checks them against the current ones; each rule can have its own weights (`crate
 falling back to the freestyle `weights.txt`). The **Versus Rapfi** workflow builds
 [Rapfi](https://github.com/dhbloo/rapfi) and plays a fixed match against it, with its NNUE and with its classical
 evaluation, to measure the distance to the strongest open-source engine.
+
+To play only classical Rapfi, select `players=tengen` and `opponents=classical` in **Versus Rapfi**. To compare
+two builds, keep the seed, opening book, rules, game count and time limits fixed. Leave `tengen_turn_ms` empty
+for equal clocks. The arena reports each engine's moves past the turn limit, including scheduling and protocol
+overhead. The referee allows extra time before declaring a forfeit.
 
 The other engines on the website are built by two manual workflows, which push the files to a branch for a pull
 request: **Rapfi WASM** compiles Rapfi with Emscripten, and **Classic engines WASM** compiles Pela and SlowRenju,

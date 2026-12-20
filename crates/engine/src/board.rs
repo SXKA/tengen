@@ -14,7 +14,7 @@
 //! both threes can really become straight fours.
 
 use crate::eval;
-use crate::pattern::{LINE_FORBIDDEN, LineTable, Pattern, Pattern4, PatternCode, Tables};
+use crate::pattern::{LINE_FORBIDDEN, LineTable, Pattern, Pattern4, PatternCode, Patterns, Tables};
 use crate::rule::Rule;
 
 /// Largest supported board side.
@@ -222,7 +222,7 @@ struct Cell {
     /// Pattern combination per color.
     p4: [Pattern4; 2],
     /// Line pattern per color and direction.
-    pattern: [[Pattern; 4]; 2],
+    pattern: [Patterns; 2],
     /// Per color, one bit per direction whose line alone forbids the move
     /// (renju Black only).
     flags: [u8; 2],
@@ -232,7 +232,7 @@ const EMPTY_CELL: Cell = Cell {
     stone: EMPTY,
     pcode: [0; 2],
     p4: [Pattern4::None; 2],
-    pattern: [[Pattern::Dead; 4]; 2],
+    pattern: [Patterns::EMPTY; 2],
     flags: [0; 2],
 };
 
@@ -665,7 +665,7 @@ impl Board {
     /// Pattern a stone of `color` would form on `pos` along `dir`.
     #[inline]
     pub fn pattern(&self, pos: Pos, color: Color, dir: usize) -> Pattern {
-        self.cells[slot(pos)].pattern[color.index()][dir]
+        self.cells[slot(pos)].pattern[color.index()].get(dir)
     }
 
     /// What `color` would form on the empty `f` if its opponent also held
@@ -709,14 +709,14 @@ impl Board {
         let mut patterns = cell.pattern[c];
         match self.large {
             None => {
-                patterns[dir] = tables.line(own >> 1, (other | block) >> 1);
-                Some(tables.pattern4(tables.pcode(patterns)))
+                patterns.set(dir, tables.line(own >> 1, (other | block) >> 1));
+                Some(tables.pattern4(tables.packed_code(patterns)))
             }
             Some(large) => {
                 let entry = large[c].entry(own | edge, other | block);
-                patterns[dir] = PATTERN_OF[(entry & 0x0f) as usize];
+                patterns.set(dir, PATTERN_OF[(entry & 0x0f) as usize]);
                 let flags = (cell.flags[c] & !(1 << dir)) | ((entry & LINE_FORBIDDEN != 0) as u8) << dir;
-                Some(self.combine(c, tables.pcode(patterns), flags, tables))
+                Some(self.combine(c, tables.packed_code(patterns), flags, tables))
             }
         }
     }
@@ -779,9 +779,9 @@ impl Board {
         if cell.flags[0] != 0 {
             return true;
         }
-        let fours = cell.pattern[0]
-            .iter()
-            .filter(|&&p| p.is_block4() || p == Pattern::F4)
+        let fours = (0..4)
+            .map(|dir| cell.pattern[0].get(dir))
+            .filter(|&p| p.is_block4() || p == Pattern::F4)
             .count();
         if fours >= 2 {
             return true;
@@ -789,7 +789,7 @@ impl Board {
         self.set_stone(pos, BLACK);
         let mut threes = 0;
         for dir in 0..4 {
-            if cell.pattern[0][dir].is_flex3() && self.straight_four_follows(pos, dir) {
+            if cell.pattern[0].get(dir).is_flex3() && self.straight_four_follows(pos, dir) {
                 threes += 1;
                 if threes == 2 {
                     break;
@@ -1197,7 +1197,7 @@ impl Board {
         let pcode = patterns.map(|p| tables.pcode(p));
         let p4 = [0, 1].map(|c| self.combine(c, pcode[c], flags[c], tables));
         let cell = &mut self.cells[slot(pos)];
-        cell.pattern = patterns;
+        cell.pattern = patterns.map(Patterns::new);
         cell.flags = flags;
         cell.pcode = pcode;
         cell.p4 = p4;
@@ -1373,7 +1373,7 @@ impl Board {
         let new = [tables.line(black, white | block), tables.line(white, black | block)];
         let i = slot(pos);
         let old = self.cells[i];
-        if old.pattern[0][dir] == new[0] && old.pattern[1][dir] == new[1] {
+        if old.pattern[0].get(dir) == new[0] && old.pattern[1].get(dir) == new[1] {
             return;
         }
         if JOURNAL {
@@ -1381,12 +1381,12 @@ impl Board {
         }
         for (c, &pattern) in new.iter().enumerate() {
             let cell = &mut self.cells[i];
-            if cell.pattern[c][dir] == pattern {
+            if cell.pattern[c].get(dir) == pattern {
                 continue;
             }
-            cell.pattern[c][dir] = pattern;
+            cell.pattern[c].set(dir, pattern);
             let (old_code, old_p4) = (cell.pcode[c], cell.p4[c]);
-            let code = tables.pcode(cell.pattern[c]);
+            let code = tables.packed_code(cell.pattern[c]);
             let p4 = tables.pattern4(code);
             cell.pcode[c] = code;
             cell.p4[c] = p4;
@@ -1413,7 +1413,7 @@ impl Board {
         if JOURNAL {
             let old = &self.cells[slot(pos)];
             let same = |c: usize| {
-                old.pattern[c][dir] == PATTERN_OF[(new[c] & 0x0f) as usize]
+                old.pattern[c].get(dir) == PATTERN_OF[(new[c] & 0x0f) as usize]
                     && old.flags[c] & (1 << dir) == ((new[c] & LINE_FORBIDDEN != 0) as u8) << dir
             };
             if same(0) && same(1) {
@@ -1425,13 +1425,13 @@ impl Board {
             let pattern = PATTERN_OF[(entry & 0x0f) as usize];
             let flag = ((entry & LINE_FORBIDDEN != 0) as u8) << dir;
             let cell = &mut self.cells[slot(pos)];
-            if cell.pattern[c][dir] == pattern && cell.flags[c] & (1 << dir) == flag {
+            if cell.pattern[c].get(dir) == pattern && cell.flags[c] & (1 << dir) == flag {
                 continue;
             }
-            cell.pattern[c][dir] = pattern;
+            cell.pattern[c].set(dir, pattern);
             cell.flags[c] = (cell.flags[c] & !(1 << dir)) | flag;
             let (old_code, old_p4, flags) = (cell.pcode[c], cell.p4[c], cell.flags[c]);
-            let code = tables.pcode(cell.pattern[c]);
+            let code = tables.packed_code(cell.pattern[c]);
             let p4 = self.combine(c, code, flags, tables);
             let cell = &mut self.cells[slot(pos)];
             cell.pcode[c] = code;
@@ -1692,7 +1692,7 @@ pub(crate) mod tests {
                 if board.is_empty(p) {
                     let t = Tables::get();
                     let (patterns, flags) = fresh.compute_patterns(p, t);
-                    assert_eq!(patterns, board.cells[slot(p)].pattern, "{p:?}");
+                    assert_eq!(patterns.map(Patterns::new), board.cells[slot(p)].pattern, "{p:?}");
                     assert_eq!(flags, board.cells[slot(p)].flags, "{p:?}");
                 }
             }

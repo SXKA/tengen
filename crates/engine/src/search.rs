@@ -175,15 +175,22 @@ impl Limits {
         if turn_ms > 0.0 {
             hard = hard.min(turn_ms);
         }
-        // Leave room for process and protocol overhead.
-        let hard = (hard - p.time_overhead_ms as f64)
-            .max(hard * scaled(p.time_overhead_floor, 1000.0))
-            .max(1.0);
         // When the game clock could pay for a full turn on every remaining
         // move, there is nothing to save time for: keep deepening until
         // most of the turn is used. An unfinished iteration still counts
         // when it finds a better move.
         let ample = turn_ms > 0.0 && turn_ms * moves_to_go.min(p.time_ample_moves as f64) < time_left_ms;
+        // In fast games with ample time a fixed 30 ms reserve would
+        // cost nearly a third of a 100 ms turn. Keep 15% for scheduling
+        // and protocol overhead, with at least 5 ms on very short turns.
+        // Preserve the usual half-turn floor and the match-clock budget.
+        let mut reserve = p.time_overhead_ms as f64;
+        if ample {
+            reserve = reserve.min((hard * 0.15).max(5.0));
+        }
+        let hard = (hard - reserve)
+            .max(hard * scaled(p.time_overhead_floor, 1000.0))
+            .max(1.0);
         let mut optimum = hard * scaled(p.time_optimum, 1000.0);
         if !ample {
             let by_match = time_left_ms / moves_to_go.min(p.time_match_moves as f64);
@@ -1196,7 +1203,9 @@ pub fn set_params_text(text: &str) -> Result<(), String> {
         .map_err(|_| "search parameters are already in use".to_string())
 }
 
-const NODE_CHECK: u64 = 1024;
+// Check often enough to spend only a fraction of a short turn's reserve
+// between clock reads, even in a tactical sequence.
+const NODE_CHECK: u64 = 256;
 
 /// One search thread.
 struct Worker<'a> {
@@ -1933,6 +1942,11 @@ impl<'a> Worker<'a> {
 
         for (index, m) in list.iter().enumerate() {
             let move_count = index as i32 + 1;
+            // Outside a threat the limit applies to every remaining move.
+            // In a lost line keep looking until we find a way out.
+            if !in_threat && best > -MATE_BOUND && move_count > lmp_limit {
+                break;
+            }
             let pos = m.pos;
             let tactical =
                 forced || self.board.p4(pos, us) >= Pattern4::HFlex3 || self.board.p4(pos, them) >= Pattern4::HFlex3;
@@ -1950,16 +1964,14 @@ impl<'a> Worker<'a> {
             let four =
                 opp_fives > 0 || (self.p.lmr_four == 0 && self.board.p4(pos, us) >= Pattern4::EBlock4 && !useless);
 
-            // Rapfi's move-count pruning also drops late threes; only fours
-            // and forced replies are kept.
-            // Rapfi prunes by move count at PV nodes too (not the root).
-            // Fours too, as in Rapfi.
-            // Against a four-three too (marked forced), as Rapfi prunes there.
-            let lmp_here = !in_threat
-                || (self.p.lmp_threat != 0
-                    && opp_fives == 0
-                    && (self.board.p4(pos, us) as i32) < self.p.lmp_threat_keep);
-            if lmp_here && best > -MATE_BOUND && move_count > lmp_limit {
+            // Under threat a later four can still be exempt from the limit.
+            if in_threat
+                && self.p.lmp_threat != 0
+                && opp_fives == 0
+                && best > -MATE_BOUND
+                && move_count > lmp_limit
+                && (self.board.p4(pos, us) as i32) < self.p.lmp_threat_keep
+            {
                 continue;
             }
             if in_threat
@@ -3196,6 +3208,20 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         engine.set_threads(2);
         let result = engine.search(&board, &Limits::depth(6), |_| {});
         assert!(result.value >= MATE_BOUND);
+    }
+
+    #[test]
+    fn short_turns_use_more_time_only_with_an_ample_clock() {
+        for (turn, expected) in [(8.0, 4.0), (20.0, 15.0), (100.0, 85.0), (200.0, 170.0), (1000.0, 970.0)] {
+            let limits = Limits::for_clock(f64::INFINITY, turn, 200, 25);
+            assert_eq!(limits.hard_ms, Some(expected));
+            assert!(!limits.dynamic);
+        }
+        let tight = Limits::for_clock(1400.0, 100.0, 200, 25);
+        assert_eq!(tight.hard_ms, Some(70.0));
+        assert!(tight.dynamic);
+        let no_turn_cap = Limits::for_clock(700.0, 0.0, 200, 25);
+        assert_eq!(no_turn_cap.hard_ms, Some(70.0));
     }
 
     #[test]
