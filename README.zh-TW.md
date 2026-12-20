@@ -88,7 +88,14 @@ target/release/tengen-arena --new path/to/new/pbrain-tengen --base path/to/old/p
     --games 4000 --turn-ms 100 --sprt 0,10
 ```
 
-GitHub Actions 的 **SPRT** 工作流程會在分支與 `master` 之間跑同樣的檢定，可選任一規則。**Tune** 工作流程用 `tengen-tune`
+GitHub Actions 的 **SPRT (parallel)** 比較指定分支和 `base`（預設 `master`）。建議用完整提交 SHA 固定基準。
+`games` 是總局數上限，可填 2 到 16,000 的偶數。每批最多 800 局，同開局換色，分片共用種子並各自取得不同的配對編號。
+整批完成後才合併歷來所有配對，計算累積 LLR。預設假設為 0 與 +5 Elo，兩種錯誤率各 5%，界線為 ±2.944。
+越界即停止，達到上限仍未越界則結論未定。請以最後一批的判定為準，工作流程綠燈本身不代表 H1 通過。
+缺少分片、對局錯誤或統計不符都會使測試失敗。建議優先跑完 SPRT 再安排 Rapfi 長時限對戰，以免占滿執行機器。
+對 Rapfi 的固定局數測試仍會下完全部對局。
+
+**Tune** 工作流程用 `tengen-tune`
 在指定規則下產生自我對弈棋譜、擬合新的估值權重，並檢定它是否比現有權重強；每種規則可以有自己的權重
 （`crates/engine/src/weights-規則.txt`，沒有就用自由規則的 `weights.txt`）。**Versus Rapfi** 工作流程會編譯
 [Rapfi](https://github.com/dhbloo/rapfi)，分別用它的 NNUE 和傳統估值跟 Tengen 對下固定盤數，量出和最強開源引擎的差距。
