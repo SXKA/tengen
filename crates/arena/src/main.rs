@@ -137,6 +137,9 @@ struct Tally {
 fn search_summary(name: &str, searches: &Searches, turn_ms: u64) -> String {
     let n = searches.moves.len().max(1) as f64;
     let mean_ms = searches.moves.iter().map(|m| m.0).sum::<f64>() / n;
+    // Wall time includes protocol and scheduling overhead. Report turns
+    // past the nominal cap separately from the arena's timeout forfeits.
+    let over = searches.moves.iter().filter(|m| m.0 > turn_ms as f64).count();
     let mut depths: Vec<u32> = searches
         .moves
         .iter()
@@ -146,7 +149,7 @@ fn search_summary(name: &str, searches: &Searches, turn_ms: u64) -> String {
     depths.sort_unstable();
     let median = depths.get(depths.len() / 2).map_or("-".to_string(), u32::to_string);
     format!(
-        "{name}: {} moves, {mean_ms:.0} ms a move; median depth {median} over {} full-turn moves",
+        "{name}: {} moves, {mean_ms:.0} ms a move; median depth {median} over {} full-turn moves; {over} over {turn_ms} ms",
         searches.moves.len(),
         depths.len()
     )
