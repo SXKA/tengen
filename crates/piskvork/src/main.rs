@@ -201,7 +201,7 @@ impl Brain {
             let search = scope.spawn(|| engine.search(board, &limits, report));
             // Watch for commands that end the search early; keep the rest.
             while !search.is_finished() {
-                if let Some(word) = input.peek_new(Duration::from_millis(5))
+                if let Some(word) = input.peek_new(Duration::from_millis(1))
                     && (word == "YXSTOP" || word == "END")
                 {
                     stop.store(true, Ordering::Relaxed);

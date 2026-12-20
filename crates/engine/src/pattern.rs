@@ -236,13 +236,38 @@ fn table_index(own: u32, blocked: u32) -> usize {
     ((own & WINDOW_MASK) | ((blocked & WINDOW_MASK) << WINDOW_BITS)) as usize
 }
 
+/// Four line patterns fit in one table index, one nibble per direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Patterns(u16);
+
+impl Patterns {
+    pub const EMPTY: Self = Self(0);
+
+    #[inline]
+    pub fn new([a, b, c, d]: [Pattern; 4]) -> Self {
+        Self(a as u16 | (b as u16) << 4 | (c as u16) << 8 | (d as u16) << 12)
+    }
+
+    #[inline]
+    pub fn get(self, dir: usize) -> Pattern {
+        debug_assert!(dir < 4);
+        Pattern::ALL[((self.0 >> (4 * dir)) & 15) as usize]
+    }
+
+    #[inline]
+    pub fn set(&mut self, dir: usize, pattern: Pattern) {
+        debug_assert!(dir < 4);
+        let shift = 4 * dir;
+        self.0 = (self.0 & !(15 << shift)) | (pattern as u16) << shift;
+    }
+}
+
 /// All precomputed pattern tables.
 pub struct Tables {
     /// Window -> pattern of a stone on the empty center.
     line: Box<[Pattern; LINE_ENTRIES]>,
-    /// Four patterns -> pattern code. Indexing by the enums lets the compiler
-    /// drop bounds checks.
-    pcode: Box<[[[[PatternCode; Pattern::COUNT]; Pattern::COUNT]; Pattern::COUNT]; Pattern::COUNT]>,
+    /// Packed line patterns -> order-independent pattern code.
+    pcode: Box<[PatternCode; 1 << 16]>,
     /// Pattern code -> combination.
     pattern4: Vec<Pattern4>,
     /// Pattern code -> combination for Black under renju rules.
@@ -269,7 +294,12 @@ impl Tables {
     /// Pattern code of four line patterns, in any order.
     #[inline]
     pub fn pcode(&self, p: [Pattern; 4]) -> PatternCode {
-        self.pcode[p[0] as usize][p[1] as usize][p[2] as usize][p[3] as usize]
+        self.packed_code(Patterns::new(p))
+    }
+
+    #[inline]
+    pub(crate) fn packed_code(&self, p: Patterns) -> PatternCode {
+        self.pcode[p.0 as usize]
     }
 
     /// Combination class of a pattern code.
@@ -307,17 +337,12 @@ impl Tables {
             }
         }
         assert_eq!(patterns.len(), PCODE_COUNT);
-        let mut pcode = Box::new([[[[0; Pattern::COUNT]; Pattern::COUNT]; Pattern::COUNT]; Pattern::COUNT]);
-        for (a, slab) in pcode.iter_mut().enumerate() {
-            for (b, plane) in slab.iter_mut().enumerate() {
-                for (c, row) in plane.iter_mut().enumerate() {
-                    for (d, code) in row.iter_mut().enumerate() {
-                        let mut key = [a, b, c, d];
-                        key.sort_unstable();
-                        *code = index_of[&key];
-                    }
-                }
-            }
+        let mut pcode: Box<[PatternCode; 1 << 16]> =
+            vec![0; 1 << 16].into_boxed_slice().try_into().expect("table size");
+        for (i, code) in pcode.iter_mut().enumerate() {
+            let mut key = [0, 1, 2, 3].map(|dir| Patterns(i as u16).get(dir) as usize);
+            key.sort_unstable();
+            *code = index_of[&key];
         }
         let pattern4 = patterns.iter().map(|&p| Pattern4::from_patterns(p)).collect();
         let pattern4_renju = patterns.iter().map(|&p| Pattern4::from_patterns_renju(p)).collect();
@@ -1105,6 +1130,24 @@ mod tests {
     }
 
     #[test]
+    fn packed_patterns_preserve_every_direction_and_code() {
+        let tables = Tables::get();
+        for bits in 0..=u16::MAX {
+            let packed = Patterns(bits);
+            let mut lines = [0, 1, 2, 3].map(|dir| packed.get(dir));
+            assert_eq!(Patterns::new(lines), packed);
+            let mut updated = Patterns(!bits);
+            for (dir, &line) in lines.iter().enumerate() {
+                updated.set(dir, line);
+                assert_eq!(updated.get(dir), line);
+            }
+            assert_eq!(updated, packed);
+            lines.sort_unstable();
+            assert_eq!(tables.patterns(tables.packed_code(packed)), lines);
+        }
+    }
+
+    #[test]
     fn pattern_codes_are_order_independent() {
         use Pattern::*;
         let t = Tables::get();
@@ -1112,7 +1155,7 @@ mod tests {
         assert_eq!(code, t.pcode([F2, Dead, F3, B4]));
         assert_eq!(t.patterns(code), [Dead, F2, F3, B4]);
         assert_eq!(t.pattern4(code), Pattern4::CBlock4Flex3);
-        let distinct: std::collections::HashSet<_> = t.pcode.iter().flatten().flatten().flatten().collect();
+        let distinct: std::collections::HashSet<_> = t.pcode.iter().collect();
         assert_eq!(distinct.len(), PCODE_COUNT);
     }
 
