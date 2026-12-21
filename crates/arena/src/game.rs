@@ -54,6 +54,19 @@ pub fn reported_depth(messages: &[String]) -> Option<u32> {
     })
 }
 
+/// Decide terminal positions before requesting a move. When every empty
+/// cell is forbidden, Black has already lost under the engine's renju
+/// rules. Asking for a move would turn that loss into a protocol error.
+fn terminal_outcome(board: &mut Board) -> Option<Outcome> {
+    if board.is_full() {
+        Some(Outcome::Draw)
+    } else if board.side_to_move() == Color::Black && board.black_out_of_moves() {
+        Some(Outcome::WhiteWins)
+    } else {
+        None
+    }
+}
+
 /// Play one game. `black` moves first after the opening stones. Returns
 /// the result, the moves (opening included) and the error that ended the
 /// game, if one did (a crash, a timeout, an illegal move).
@@ -115,8 +128,8 @@ pub fn play_game_with_searches(
     };
 
     let outcome = loop {
-        if board.is_full() {
-            break Outcome::Draw;
+        if let Some(result) = terminal_outcome(&mut board) {
+            break result;
         }
         let color = board.side_to_move();
         let side = color as usize;
@@ -175,4 +188,42 @@ pub fn play_game_with_searches(
         brain.quit();
     }
     (outcome, board.moves().collect(), None, searches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_forbidden_cells_end_a_renju_game_before_the_next_turn() {
+        // A legal 7x7 game ending with only (3,3) empty. It would
+        // complete a black overline from (1,5) to (6,0).
+        // Each pair of digits gives x and y, in play order.
+        let moves = b"025645315106146610463541603450263612245304132321543032616300015242644365552240160344622015251105";
+        let mut board = Board::with_rule(7, Rule::Renju);
+        for xy in moves.chunks_exact(2) {
+            let p = Pos::new((xy[0] - b'0') as usize, (xy[1] - b'0') as usize);
+            assert_eq!(terminal_outcome(&mut board), None);
+            assert!(board.is_legal(p));
+            assert_ne!(board.p4(p, board.side_to_move()), Pattern4::AFive);
+            board.play(p);
+        }
+        let last = Pos::new(3, 3);
+        assert!(board.is_forbidden(last));
+        assert_eq!(terminal_outcome(&mut board), Some(Outcome::WhiteWins));
+        board.pass();
+        assert_eq!(terminal_outcome(&mut board), None);
+        board.play(last);
+        assert_eq!(terminal_outcome(&mut board), Some(Outcome::Draw));
+    }
+
+    #[test]
+    fn a_forbidden_point_with_legal_alternatives_does_not_end_play() {
+        let mut board = Board::with_rule(15, Rule::Renju);
+        for (x, y) in [(6, 7), (0, 0), (7, 7), (0, 1), (8, 5), (0, 2), (8, 6), (0, 3)] {
+            board.play(Pos::new(x, y));
+        }
+        assert!(board.is_forbidden(Pos::new(8, 7)));
+        assert_eq!(terminal_outcome(&mut board), None);
+    }
 }
