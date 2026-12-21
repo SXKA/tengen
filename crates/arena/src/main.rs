@@ -247,13 +247,20 @@ fn main() {
                     }
 
                     let mut t = tally.lock().unwrap();
-                    for (s, error) in [(s1, &g1.2), (s2, &g2.2)] {
+                    for (s, black, (_, moves, error)) in [(s1, "new", &g1), (s2, "base", &g2)] {
                         match s {
                             2 => t.wins += 1,
                             1 => t.draws += 1,
                             _ => t.losses += 1,
                         }
                         if let Some(e) = error {
+                            // Keep a replay even when a failed shard uploads no record.
+                            let history = moves
+                                .iter()
+                                .map(|p| format!("{},{}", p.x(), p.y()))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            eprintln!("pair {pair}, Black={black}, {e}, prior moves {history}");
                             t.errors.push(e.clone());
                         }
                     }
