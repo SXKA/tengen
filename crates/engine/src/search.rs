@@ -558,6 +558,8 @@ struct LateMove {
     threat: bool,
     /// Continues the attack of our move two plies back (`lmr_continuous`).
     continuous: bool,
+    /// In freestyle, both sides could make at least an open three here.
+    dual_threat: bool,
     /// For a useless move: far from the opponent's last stone, far from our
     /// own (`useless_far`).
     far: (bool, bool),
@@ -585,7 +587,10 @@ impl Params {
             r * PLY
         };
         // Down to one ply (none left if the move is already at one).
-        r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0))
+        let r = r.min(m.new_fdepth - PLY).max(self.lmr_min.clamp(-PLY, 0));
+        // Spend one more ply on contested attacking points, but keep
+        // at least a ply of reduction. Test the actual, capped depth.
+        if m.dual_threat && r >= 2 * PLY { r - PLY } else { r }
     }
 
     /// The depth to search again a move whose reduced search by `r` beat
@@ -1948,10 +1953,11 @@ impl<'a> Worker<'a> {
                 break;
             }
             let pos = m.pos;
-            let tactical =
-                forced || self.board.p4(pos, us) >= Pattern4::HFlex3 || self.board.p4(pos, them) >= Pattern4::HFlex3;
+            let is_attack = self.board.p4(pos, us) >= Pattern4::HFlex3;
+            let defends = self.board.p4(pos, them) >= Pattern4::HFlex3;
+            let tactical = forced || is_attack || defends;
             // Our fours are reduced too unless lmr_four is 0, as Rapfi reduces
-            // every move; threes a ply less than quiet moves.
+            // every move. Continued attacks have a separate adjustment.
             // Defences against an open three or a four-three are reduced
             // too, as in Rapfi; only the block of a five never is.
             // Against an open three, a move that blocks nothing (a plain
@@ -2130,10 +2136,9 @@ impl<'a> Worker<'a> {
                         improving,
                         stat: self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
                             + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024,
-                        // Our threes are reduced a ply less; blocks of the
-                        // opponent's threes as much as quiet moves.
-                        threat: forced || self.board.p4(pos, us) >= Pattern4::HFlex3,
+                        threat: forced || is_attack,
                         continuous,
+                        dual_threat: is_attack && defends && !in_threat && self.board.rule() == Rule::Freestyle,
                         far,
                         new_fdepth,
                     });
@@ -2788,6 +2793,22 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
             new_fdepth: 1000 * PLY,
             ..LateMove::default()
         }
+    }
+
+    #[test]
+    fn dual_threat_only_softens_reductions_of_two_plies_or_more() {
+        let p = lmr_params("");
+        let mut m = late_move();
+        m.table = 4;
+        assert_eq!(p.lmr(&m), 4 * PLY);
+        m.dual_threat = true;
+        assert_eq!(p.lmr(&m), 3 * PLY);
+        m.new_fdepth = 3 * PLY;
+        assert_eq!(p.lmr(&m), PLY);
+        m.new_fdepth -= 1;
+        assert_eq!(p.lmr(&m), 2 * PLY - 1);
+        m.new_fdepth = PLY;
+        assert_eq!(p.lmr(&m), 0);
     }
 
     #[test]
