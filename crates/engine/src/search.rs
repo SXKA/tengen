@@ -652,6 +652,12 @@ impl Params {
     }
 }
 
+/// Allow just the first move past the limit if it denies an open four
+/// or double four. Leave the last ply's pruning intact.
+fn keep_boundary_block(rule: Rule, depth: i32, move_count: i32, limit: i32, opponent: Pattern4) -> bool {
+    rule == Rule::Freestyle && depth >= 2 && move_count == limit + 1 && opponent == Pattern4::BFlex4
+}
+
 /// Defines [`Params`]: each field with its documentation and default.
 macro_rules! params {
     ($($(#[$doc:meta])* $name:ident = $default:expr,)*) => {
@@ -900,7 +906,7 @@ params! {
     lmp_threat = 1,
     /// Against an open three, moves making at least this pattern of ours
     /// (a `Pattern4` index: 11 a four-three, 10 a four with more) are never
-    /// pruned by move count; 14 prunes all.
+    /// pruned by move count. At 14 only the freestyle block exception remains.
     lmp_threat_keep = 14,
     /// Against an open four, moves that block nothing far from both last
     /// moves are pruned up to this depth.
@@ -1977,6 +1983,13 @@ impl<'a> Worker<'a> {
                 && best > -MATE_BOUND
                 && move_count > lmp_limit
                 && (self.board.p4(pos, us) as i32) < self.p.lmp_threat_keep
+                && !keep_boundary_block(
+                    self.board.rule(),
+                    depth,
+                    move_count,
+                    lmp_limit,
+                    self.board.p4(pos, them),
+                )
             {
                 continue;
             }
@@ -2659,6 +2672,19 @@ mod tests {
                 assert!(h.abs() <= max.max(1), "{bonus} {max}: {h}");
             }
         }
+    }
+
+    #[test]
+    fn only_the_first_extra_freestyle_block_survives_move_count_pruning() {
+        for rule in Rule::ALL {
+            assert_eq!(
+                keep_boundary_block(rule, 2, 3, 2, Pattern4::BFlex4),
+                rule == Rule::Freestyle
+            );
+        }
+        assert!(!keep_boundary_block(Rule::Freestyle, 1, 3, 2, Pattern4::BFlex4));
+        assert!(!keep_boundary_block(Rule::Freestyle, 3, 4, 2, Pattern4::BFlex4));
+        assert!(!keep_boundary_block(Rule::Freestyle, 3, 3, 2, Pattern4::CBlock4Flex3));
     }
 
     #[test]
