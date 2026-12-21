@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import re
 
-from sprt_batches import BATCH, MAX_BATCHES, engine_command, initial, pool, statistics
+from sprt_batches import BATCH, MAX_BATCHES, concurrency, engine_command, engine_threads, initial, pool, statistics
 
 
 def options(games=4000, shards=16):
@@ -11,7 +11,7 @@ def options(games=4000, shards=16):
                 turn_ms=100, match_ms=0, rule="freestyle", book="balanced")
 
 
-def reports(state, outcome=0):
+def reports(state, outcome=0, threads=1):
     out = {}
     for job in state["work"]:
         n = job["games"]
@@ -22,11 +22,37 @@ def reports(state, outcome=0):
             # Equal total scores, with a mix of 2-0, 1-1 and 0-2 pairs.
             sweeps = n // 4
             hist = [sweeps, 0, n // 2 - 2 * sweeps, 0, sweeps]
-        out[job["id"]] = f"| {n} | {wins} | 0 | {n - wins} | ignored | {hist} |"
+        out[job["id"]] = (f"INFO thread_num: new={threads} base={threads}, concurrent games=1\n"
+                          f"| {n} | {wins} | 0 | {n - wins} | ignored | {hist} |")
     return out
 
 
 class TestBatches(unittest.TestCase):
+    def test_thread_budget(self):
+        self.assertEqual(engine_threads(options()), 1)
+        self.assertEqual(concurrency(1, 4, 100), 4)
+        self.assertEqual(concurrency(2, 5, 100), 2)
+        self.assertEqual(concurrency(2, 8, 2), 1)
+        with self.assertRaises(ValueError):
+            concurrency(2, 1, 100)
+        for bad in ("", "0", "3", "2.0"):
+            with self.assertRaises(ValueError):
+                initial(dict(options(), engine_threads=bad))
+
+    def test_require_matching_thread_reports(self):
+        opts = dict(options(802, 4), engine_threads="2")
+        state = initial(opts)
+        good = reports(state, threads=2)
+        text, tail = pool(opts, state, good)
+        self.assertIn("new=2 base=2", text)
+        self.assertIsNone(pool(opts, tail, reports(tail, threads=2))[1])
+        old = good[1]
+        for bad in (old.replace("new=2", "new=1"), old.replace("base=2", "base=1"),
+                    old.splitlines()[1], old + "\n" + old.splitlines()[0],
+                    old.replace("games=1", "games=0"), old.replace("games=1", "games=101")):
+            with self.assertRaises(ValueError):
+                pool(opts, state, {**good, 1: bad})
+
     def test_optional_engine_args(self):
         opts = options()
         for side in ("new", "base"):
@@ -83,7 +109,7 @@ class TestBatches(unittest.TestCase):
             elif bad == "duplicate":
                 rows[1] += "\n" + rows[1]
             elif bad == "x":
-                rows[1] = "| 50 | 40 | 0 | 10 | example | [0, 0, 25, 0, 0] |"
+                rows[1] = rows[1].splitlines()[0] + "\n| 50 | 40 | 0 | 10 | example | [0, 0, 25, 0, 0] |"
             else:
                 rows[1] += "\n1 " + bad
             with self.assertRaises(ValueError):
