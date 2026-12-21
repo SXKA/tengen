@@ -95,6 +95,10 @@ GitHub Actions 的 **SPRT (parallel)** 比較指定分支和 `base`（預設 `ma
 缺少分片、對局錯誤或統計不符都會使測試失敗。建議優先跑完 SPRT 再安排 Rapfi 長時限對戰，以免占滿執行機器。
 對 Rapfi 的固定局數測試仍會下完全部對局。
 
+平行 SPRT 預設每方使用一個搜尋執行緒。把 `engine_threads` 設為 `2`，雙方就都用兩個執行緒，
+每台執行機器每兩個可用 CPU 最多同時下一局。每個分片都會記錄雙方設定和並行局數，方便核對。
+本機可用 `--engine-threads 2` 指定相同設定。
+
 **Tune** 工作流程用 `tengen-tune`
 在指定規則下產生自我對弈棋譜、擬合新的估值權重，並檢定它是否比現有權重強；每種規則可以有自己的權重
 （`crates/engine/src/weights-規則.txt`，沒有就用自由規則的 `weights.txt`）。**Versus Rapfi** 工作流程會編譯

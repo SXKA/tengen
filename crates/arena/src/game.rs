@@ -87,6 +87,17 @@ pub fn play_game_with_searches(
     white_path: &str,
     opening: &[Pos],
 ) -> (Outcome, Vec<Pos>, Option<String>, [Searches; 2]) {
+    play_game_with_threads(options, black_path, white_path, opening, 1)
+}
+
+/// Like [`play_game_with_searches`], with one shared thread count for both colors.
+pub fn play_game_with_threads(
+    options: &Settings,
+    black_path: &str,
+    white_path: &str,
+    opening: &[Pos],
+    threads: usize,
+) -> (Outcome, Vec<Pos>, Option<String>, [Searches; 2]) {
     let mut searches: [Searches; 2] = Default::default();
     let mut board = Board::with_rule(options.size, options.rule);
     for &pos in opening {
@@ -94,13 +105,14 @@ pub fn play_game_with_searches(
     }
     // Brains in color order; who moves next is decided by the board.
     let spawn = |path: &str| {
-        Brain::spawn(
+        Brain::spawn_with_threads(
             path,
             options.size,
             options.rule,
             options.turn_ms_for(path),
             options.match_ms,
             options.memory_mb,
+            threads,
         )
         .map(|mut brain| {
             if let Some(depth) = options.max_depth {

@@ -13,7 +13,32 @@ BOUND = math.log(0.95 / 0.05)
 ROW = re.compile(r"^\| (\d+) \| (\d+) \| (\d+) \| (\d+) \| [^|]+\| \[([\d, ]+)\] \|$", re.M)
 
 
+def engine_threads(options):
+    threads = str(options.get("engine_threads", "1"))
+    if threads not in ("1", "2"):
+        raise ValueError("expected one or two search threads per engine")
+    return int(threads)
+
+
+def concurrency(threads, cpus, games):
+    # Only the side to move searches.
+    if cpus < threads:
+        raise ValueError("not enough CPUs for the requested search threads")
+    return min(cpus // threads, games // 2)
+
+
+def check_threads(report, threads, games):
+    settings = re.findall(r"^INFO thread_num: (.*)$", report, re.M)
+    if len(settings) != 1:
+        raise ValueError("missing or duplicate thread settings")
+    match = re.fullmatch(rf"new={threads} base={threads}, concurrent games=([1-9][0-9]*)", settings[0])
+    if not match or int(match[1]) > games // 2:
+        raise ValueError("wrong thread settings")
+    return int(match[1])
+
+
 def initial(options):
+    engine_threads(options)
     games, shards = int(options["games"]), int(options["shards"])
     e0, e1 = float(options["elo0"]), float(options["elo1"])
     if games % 2 or not 2 <= games <= MAX_BATCHES * BATCH:
@@ -67,12 +92,14 @@ def statistics(counts, e0, e1):
 
 
 def pool(options, state, reports):
+    threads = engine_threads(options)
     limit, shards = int(options["games"]), int(options["shards"])
     e0, e1 = float(options["elo0"]), float(options["elo1"])
     totals = state["totals"]
     if state != plan(limit, shards, totals) or set(reports) != {j["id"] for j in state["work"]}:
         raise ValueError("incomplete batch or invalid shard plan")
     for job in state["work"]:
+        check_threads(reports[job["id"]], threads, job["games"])
         row = read_result(reports[job["id"]], job["games"])
         totals = [a + b for a, b in zip(totals, row, strict=True)]
     w, d, l, *counts = totals
@@ -90,6 +117,7 @@ def pool(options, state, reports):
     summary = f"""## SPRT batch {state['batch']} — cumulative {games}/{limit}
 
 {len(reports)} shards, turn {options['turn_ms']} ms, match {options['match_ms']} ms, rule {options['rule']}, book {options['book']}
+Search threads per engine: new={threads} base={threads}
 
 | games | wins | draws | losses | Elo (95%) | pentanomial |
 |---|---|---|---|---|---|
@@ -106,15 +134,22 @@ def engine_command(options, side):
 
 
 def play(options, job):
+    threads = engine_threads(options)
+    cpus = len(os.sched_getaffinity(0))
+    parallel = concurrency(threads, cpus, job["games"])
+    print(f"Runner CPUs={cpus}, engine threads={threads}, concurrent games={parallel}", flush=True)
     cmd = ["dist/arena", "--new", engine_command(options, "new"),
            "--base", engine_command(options, "base"), "--games", str(job["games"]),
            "--first-pair", str(job["first"]), "--seed", os.environ["GITHUB_RUN_ID"],
            "--rule", options["rule"], "--turn-ms", options["turn_ms"],
-           "--match-ms", options["match_ms"], "--concurrency", str(len(os.sched_getaffinity(0)))]
+           "--match-ms", options["match_ms"], "--engine-threads", str(threads),
+           "--concurrency", str(parallel)]
     if Path("dist/openings.txt").exists():
         cmd.extend(["--openings", "dist/openings.txt"])
     result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, check=True).stdout
     print(result)
+    if check_threads(result, threads, job["games"]) != parallel:
+        raise ValueError("wrong game concurrency")
     read_result(result, job["games"])
     Path(f"{job['id']}.md").write_text(result)
 

@@ -47,6 +47,19 @@ impl Brain {
         match_ms: u64,
         memory_mb: u64,
     ) -> Result<Brain, BrainError> {
+        Self::spawn_with_threads(command, size, rule, turn_ms, match_ms, memory_mb, 1)
+    }
+
+    /// Set the search thread count before START, including on the first turn.
+    pub(crate) fn spawn_with_threads(
+        command: &str,
+        size: usize,
+        rule: Rule,
+        turn_ms: u64,
+        match_ms: u64,
+        memory_mb: u64,
+        threads: usize,
+    ) -> Result<Brain, BrainError> {
         let mut words = command.split_whitespace();
         let program = words.next().unwrap_or_default();
         let mut child = Command::new(program)
@@ -74,8 +87,7 @@ impl Brain {
             timeout: Duration::from_millis(turn_ms * 3 + 2000),
             messages: Vec::new(),
         };
-        // One thread and a modest table so many games can run side by side.
-        brain.send("INFO thread_num 1");
+        brain.send(&format!("INFO thread_num {threads}"));
         brain.send(&format!("INFO max_memory {}", memory_mb << 20));
         brain.send(&format!("INFO timeout_turn {turn_ms}"));
         brain.send(&format!("INFO timeout_match {match_ms}"));

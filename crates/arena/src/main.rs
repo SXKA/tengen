@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tengen_arena::game::{Searches, Settings, play_game_with_searches};
+use tengen_arena::game::{Searches, Settings, play_game_with_threads};
 use tengen_arena::openings::{Rng, book_order, load_book, opening};
 use tengen_arena::record::{Outcome, write_game};
 use tengen_arena::sprt::{Pentanomial, Sprt};
@@ -28,6 +28,7 @@ struct Options {
     /// Maximum number of games (rounded up to pairs).
     games: usize,
     concurrency: usize,
+    engine_threads: usize,
     size: usize,
     rule: Rule,
     turn_ms: u64,
@@ -57,7 +58,8 @@ impl Options {
             new: String::new(),
             base: String::new(),
             games: 1000,
-            concurrency: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            concurrency: 0,
+            engine_threads: 1,
             size: 15,
             rule: Rule::Freestyle,
             turn_ms: 200,
@@ -80,6 +82,13 @@ impl Options {
                 "--base" => o.base = value()?,
                 "--games" => o.games = number(value()?)? as usize,
                 "--concurrency" => o.concurrency = number(value()?)?.max(1) as usize,
+                "--engine-threads" => {
+                    o.engine_threads = match value()?.as_str() {
+                        "1" => 1,
+                        "2" => 2,
+                        _ => return Err("--engine-threads must be 1 or 2".into()),
+                    };
+                }
                 "--size" => o.size = number(value()?)? as usize,
                 "--rule" => {
                     let v = value()?;
@@ -107,6 +116,10 @@ impl Options {
         if o.new.is_empty() || o.base.is_empty() {
             return Err("--new and --base are required".into());
         }
+        if o.concurrency == 0 {
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+            o.concurrency = (cpus / o.engine_threads).max(1);
+        }
         Ok(o)
     }
 }
@@ -114,7 +127,7 @@ impl Options {
 const USAGE: &str = "usage: tengen-arena --new BRAIN --base BRAIN [--games N] [--concurrency N]
        [--size 15] [--rule freestyle|standard|renju|caro|freestyle-caro] [--turn-ms 200] [--match-ms 0]
        [--memory-mb 160] [--new-turn-ms MS] [--sprt ELO0,ELO1] [--seed 1] [--first-pair 0] [--record FILE] [--openings FILE]
-       [--max-depth N]";
+       [--max-depth N] [--engine-threads 1|2]";
 
 /// Pairs to play before the SPRT may stop the match.
 const MIN_PAIRS: u64 = 50;
@@ -227,8 +240,10 @@ fn main() {
                     };
                     // The new engine plays Black in game 1 and White in game 2.
                     let (b1, w1) = (&options.new, &options.base);
-                    let (o1, m1, e1, [new1, base1]) = play_game_with_searches(&settings, b1, w1, opening);
-                    let (o2, m2, e2, [base2, new2]) = play_game_with_searches(&settings, w1, b1, opening);
+                    let (o1, m1, e1, [new1, base1]) =
+                        play_game_with_threads(&settings, b1, w1, opening, options.engine_threads);
+                    let (o2, m2, e2, [base2, new2]) =
+                        play_game_with_threads(&settings, w1, b1, opening, options.engine_threads);
                     let (g1, g2) = ((o1, m1, e1), (o2, m2, e2));
                     // Score for the new engine.
                     let score = |outcome: Outcome, new_is_black: bool| match (outcome, new_is_black) {
@@ -304,6 +319,11 @@ fn main() {
     println!(
         "Rule {}, {}x{} board, {} ms a move.\n",
         options.rule, options.size, options.size, options.turn_ms
+    );
+    println!(
+        "INFO thread_num: new={0} base={0}, concurrent games={1}\n",
+        options.engine_threads,
+        options.concurrency.min(pairs_total)
     );
     println!("| games | wins | draws | losses | Elo (95%) | pentanomial |");
     println!("|---|---|---|---|---|---|");

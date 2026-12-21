@@ -22,6 +22,11 @@ on:
         type: choice
         options: ["4", "8", "12", "16"]
         default: "16"
+      engine_threads:
+        description: Search threads per engine (same for both sides)
+        type: choice
+        options: ["1", "2"]
+        default: "1"
       turn_ms:
         description: Milliseconds per move
         default: "100"
