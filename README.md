@@ -114,6 +114,11 @@ inconclusive result at the limit. A green workflow alone does not imply H1. A mi
 a game error or inconsistent counts invalidate the run. Run SPRT before long Rapfi matches
 to keep runners available. The fixed-length Rapfi comparisons still play every scheduled game.
 
+The parallel SPRT defaults to one search thread per engine. Set `engine_threads` to `2`
+to test both engines with two threads each. The runner starts at most one concurrent game
+per two available CPUs. Each shard logs both settings for verification. Use
+`--engine-threads 2` with the local arena for the same thread count.
+
 The **Tune** workflow plays self-play games with `tengen-tune` under a chosen rule, fits new evaluation weights and
 checks them against the current ones; each rule can have its own weights (`crates/engine/src/weights-RULE.txt`,
 falling back to the freestyle `weights.txt`). The **Versus Rapfi** workflow builds
