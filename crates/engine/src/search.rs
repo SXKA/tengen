@@ -2459,15 +2459,23 @@ impl<'a> Worker<'a> {
         let original_alpha = alpha;
 
         let mut list = std::mem::take(&mut self.lists[ply]);
-        movegen::generate_fours(&mut self.board, &mut list);
         // Rapfi's quiescent VCF only continues next to the attacker's own
         // last move: within two cells, or four along a line.
         let forbidden_blocks =
             self.p.qsearch_forbidden_fours != 0 && us == Color::White && self.board.rule() == Rule::Renju;
-        if let Some(last) = self.board.stone_of(us, 0) {
-            let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
-            let board = &mut self.board;
-            list.retain(|m| near_last(m.pos, last, square, line) || forbidden_blocks && unblockable_four(board, m.pos));
+        let last = self.board.stone_of(us, 0);
+        let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
+        let local = self.board.rule() == Rule::Freestyle
+            && (square, line) == (2, 4)
+            && last.is_some_and(|p| movegen::try_local_fours(&self.board, p, &mut list));
+        if !local {
+            movegen::generate_fours(&mut self.board, &mut list);
+            if let Some(last) = last {
+                let board = &mut self.board;
+                list.retain(|m| {
+                    near_last(m.pos, last, square, line) || forbidden_blocks && unblockable_four(board, m.pos)
+                });
+            }
         }
         // After two fours, plain fours only follow two fours that each made
         // more than a four; otherwise a four must come with more.
@@ -3199,6 +3207,58 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         // No stone to measure from counts as far.
         let board = board_with(&[(7, 7)]);
         assert_eq!(useless_far(&board, Pos::new(7, 7), 4), (true, true));
+    }
+
+    #[test]
+    fn local_vcf_matches_filtering_the_full_move_list() {
+        use crate::board::CandidateRange;
+        let mut full = Vec::new();
+        let mut local = Vec::new();
+        let mut saw_unique = false;
+        for size in [15, 20] {
+            for range in CandidateRange::ALL {
+                let mut board = Board::with_candidates(size, Rule::Freestyle, range);
+                let hi = size - 1;
+                for (x, y) in [
+                    (1, 0),
+                    (hi, 1),
+                    (2, 0),
+                    (hi, 2),
+                    (3, 0),
+                    (hi, 3),
+                    (6, 7),
+                    (4, 4),
+                    (7, 7),
+                    (4, 5),
+                    (8, 7),
+                    (4, 6),
+                ] {
+                    board.play(Pos::new(x, y));
+                }
+                for _ in 0..2 {
+                    movegen::generate_fours(&mut board, &mut full);
+                    assert!(!full.is_empty());
+                    for y in 0..size {
+                        for x in 0..size {
+                            let last = Pos::new(x, y);
+                            let expected: Vec<_> =
+                                full.iter().copied().filter(|m| near_last(m.pos, last, 2, 4)).collect();
+                            let ok = movegen::try_local_fours(&board, last, &mut local);
+                            assert_eq!(ok, !expected.windows(2).any(|m| m[0].score == m[1].score));
+                            if ok {
+                                saw_unique |= !expected.is_empty();
+                                assert_eq!(local, expected);
+                            }
+                        }
+                    }
+                    board.undo();
+                }
+            }
+        }
+        assert!(saw_unique);
+        // The two ends of a symmetric open three score equally.
+        let board = board_with(&[(6, 7), (7, 0), (8, 7), (7, 1), (7, 7), (7, 2)]);
+        assert!(!movegen::try_local_fours(&board, Pos::new(7, 7), &mut local));
     }
 
     #[test]

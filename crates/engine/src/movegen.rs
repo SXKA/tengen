@@ -388,6 +388,44 @@ fn generate_four_three_defences(
     }
 }
 
+/// Score a forcing move using the same ordering in full and local VCF generation.
+#[inline]
+fn four_score(board: &Board, pos: Pos, us: Color, p4: Pattern4, context: Option<PolicyContext>) -> i32 {
+    (p4 as i32) * 10_000 + move_score(board, pos, us, board.values(), context)
+}
+
+/// Freestyle VCF with the default reach. Intersect candidate rows with
+/// the attacker's 5x5 square and the eight rays out to distance four.
+/// Return false on ties so the caller can reproduce the full unstable sort.
+pub(crate) fn try_local_fours(board: &Board, last: Pos, moves: &mut Vec<ScoredMove>) -> bool {
+    debug_assert_eq!(board.rule(), Rule::Freestyle);
+    moves.clear();
+    let us = board.side_to_move();
+    if board.p4_count_at_least(us, Pattern4::EBlock4) == 0 {
+        return true;
+    }
+    let context = cross_context(board, board.values());
+    // Indexed by absolute row offset. Bit 4 is the last stone's column.
+    const ROWS: [u32; 5] = [0b111111111, 0b001111100, 0b001111100, 0b010010010, 0b100010001];
+    for y in last.y().saturating_sub(4)..=(last.y() + 4).min(board.size() - 1) {
+        let mask = (ROWS[y.abs_diff(last.y())] << last.x()) >> 4;
+        let mut row = board.candidate_row(y) & mask;
+        while row != 0 {
+            let pos = Pos::new(row.trailing_zeros() as usize, y);
+            row &= row - 1;
+            let p4 = board.p4(pos, us);
+            if p4 >= Pattern4::EBlock4 {
+                moves.push(ScoredMove {
+                    pos,
+                    score: four_score(board, pos, us, p4, context),
+                });
+            }
+        }
+    }
+    moves.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+    !moves.windows(2).any(|pair| pair[0].score == pair[1].score)
+}
+
 /// Fill `moves` with every move that makes a four (or five) for the side to
 /// move, strongest first. Used by the threat-space quiescence search.
 ///
@@ -406,7 +444,7 @@ pub fn generate_fours(board: &mut Board, moves: &mut Vec<ScoredMove>) {
     for pos in board.candidates() {
         let p4 = board.p4(pos, us);
         if p4 >= Pattern4::EBlock4 {
-            let score = (p4 as i32) * 10_000 + move_score(board, pos, us, values, context);
+            let score = four_score(board, pos, us, p4, context);
             moves.push(ScoredMove { pos, score });
         } else if forbid && p4 == Pattern4::Forbidden {
             // Checked below, once the board is free to borrow.

@@ -887,6 +887,12 @@ impl Board {
         }
     }
 
+    /// Candidate bits in an on-board row, one bit per column.
+    #[inline]
+    pub(crate) fn candidate_row(&self, y: usize) -> u32 {
+        self.cand[y]
+    }
+
     /// Empty cells near stones, row by row.
     pub fn candidates(&self) -> Candidates<'_> {
         let a = self.area;
