@@ -233,6 +233,11 @@ fn generate_defences(
                 }
             }
         }
+        // The count includes every empty cell. Once all threats are
+        // accounted for, the remaining rows cannot add a defence point.
+        if board.rule() == Rule::Freestyle && points.len() == board.p4_count(them, Pattern4::BFlex4) as usize {
+            break;
+        }
     }
 
     for pos in board.candidates() {
@@ -304,6 +309,11 @@ fn generate_four_three_defences(
                     mark(q, &mut try_cells);
                 }
             }
+        }
+        // The count includes every empty cell. Once all threats are
+        // accounted for, the remaining rows cannot add a defence point.
+        if board.rule() == Rule::Freestyle && points.len() == board.p4_count(them, Pattern4::CBlock4Flex3) as usize {
+            break;
         }
     }
     // Rapfi's counter-defences against a single four-three point: once its
