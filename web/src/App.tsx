@@ -380,6 +380,13 @@ export function App() {
         </div>
 
         <aside className="panel">
+          {watching && reviewing && (
+            <div className="actions watch-actions review">
+              <button className="primary" onClick={() => jump(moves.length)}>
+                {t.live}
+              </button>
+            </div>
+          )}
           {moves.length > 0 && (
             <GameRecord moves={moves} t={t} name={name} ply={ply} jump={canReview ? jump : undefined} />
           )}
@@ -397,9 +404,11 @@ export function App() {
                   {ply === 0 ? t.jumps[0] : t.lastMove(colorName(ply % 2 ? "black" : "white"), name(moves[ply - 1]))}
                 </p>
               </div>
-              <button className="primary" onClick={() => jump(moves.length)}>
-                {t.live}
-              </button>
+              {!watching && (
+                <button className="primary" onClick={() => jump(moves.length)}>
+                  {t.live}
+                </button>
+              )}
             </section>
           ) : watching ? (
             <WatchPanel

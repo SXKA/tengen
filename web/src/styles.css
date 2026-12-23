@@ -390,6 +390,11 @@ a:hover {
   gap: 8px;
 }
 
+/* Keep Pause under the pointer when the record grows or the engine changes its line. */
+.watch-actions {
+  order: -1;
+}
+
 .actions button {
   flex: 1;
 }
@@ -779,7 +784,7 @@ button.primary:hover {
   color: var(--mist);
 }
 
-/* Wide screens: the panel is as tall as the board, the record takes what is left */
+/* Keep a long record scrollable alongside the board. */
 
 @media (min-width: 901px) {
   .panel {

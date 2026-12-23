@@ -75,7 +75,8 @@ npm run dev
 
 1. [棋盤](crates/engine/src/board.rs) 用位元遮罩表示通過每個交叉點的四條線。
    落子時只更新受影響的棋型編碼與威脅數量。
-2. [估值](crates/engine/src/eval.rs) 隨手數混合開局與中後盤權重，權重來自自我對弈。
+2. [估值](crates/engine/src/eval.rs) 結合當前和前一手的棋型分數與雙方威脅。
+   [內建權重](crates/engine/src/weights.txt)由 Rapfi 的自由規則傳統模型[轉換而來](scripts/rapfi_weights.py)。
    [著法生成](crates/engine/src/movegen.rs) 同時考慮一手棋建立和阻止的威脅。
 3. [搜尋](crates/engine/src/search.rs) 採用迭代加深、主要變例搜尋、同形表和連續衝四搜尋（VCF）。
    可使用多執行緒時，Lazy SMP 讓各執行緒共用同形表。

@@ -128,7 +128,7 @@ export function WatchPanel({
         )}
       </section>
 
-      <div className="actions">
+      <div className="actions watch-actions">
         {running ? (
           <button onClick={onStop}>{t.stop}</button>
         ) : (
