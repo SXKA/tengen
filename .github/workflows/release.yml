@@ -1,4 +1,5 @@
 name: Release
+run-name: Release · ${{ inputs.version || github.ref_name }}
 
 # Push a tag such as v2.0.1, or run this workflow from the Actions tab with
 # the version: it then tags the head of the branch it runs on.

@@ -1,4 +1,7 @@
-name: Openings
+name: Generate Balanced Openings
+run-name: >-
+  Balanced openings · ${{ inputs.rule }} ${{ inputs.size }}×${{ inputs.size }}
+  · ${{ inputs.count }} openings · ${{ inputs.ms }} ms
 
 # Make a book of balanced openings for the arena: random openings near the
 # center that Rapfi (NNUE, https://github.com/dhbloo/rapfi) values close to
