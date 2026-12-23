@@ -28,6 +28,8 @@ jobs:
         run: python3 -B scripts/test_sprt_batches.py
       - name: Check release metadata and packaging
         run: python3 -B scripts/test_release.py
+      - name: Check the macOS retry policy
+        run: python3 -B scripts/test_retry_macos.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --release
