@@ -1,49 +1,60 @@
 name: Release
 run-name: Release · ${{ inputs.version || github.ref_name }}
 
-# Push a tag such as v2.0.1, or run this workflow from the Actions tab with
-# the version: it then tags the head of the branch it runs on.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: Version tag to create, such as v2.0.1
+        description: Stable tag matching Cargo.toml and CHANGELOG.md (vMAJOR.MINOR.PATCH)
         required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
-  # Pinned so new lints or codegen changes arrive in deliberate updates.
   RUST_VERSION: "1.97.0"
   TAG: ${{ inputs.version || github.ref_name }}
 
 jobs:
-  tag:
-    name: Tag
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
-      sha: ${{ steps.tag.outputs.sha }}
+      sha: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - id: tag
-        name: Create the tag if it does not exist
+      - name: Validate the version and source commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          case "$TAG" in v[0-9]*) ;; *) echo "The version must look like v1.2.3"; exit 1 ;; esac
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git tag "$TAG"
-            git push origin "refs/tags/$TAG"
+          python3 -B scripts/release.py --repository "$GITHUB_REPOSITORY" -- "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          sha=$(git rev-parse HEAD)
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$sha"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "::error::The pushed tag no longer exists"
+            exit 1
           fi
-          echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/releases"; then
+            echo "::error::A release already exists for $TAG"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build ${{ matrix.target }}
-    needs: tag
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -51,61 +62,86 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: ".exe" }
           - { os: macos-latest, target: aarch64-apple-darwin, exe: "" }
-          - { os: macos-latest, target: x86_64-apple-darwin, exe: "" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, exe: "" }
     runs-on: ${{ matrix.os }}
+    env:
+      TENGEN_RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.tag.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p tengen-piskvork --target ${{ matrix.target }}
-      - name: Package
-        shell: bash
+      - run: cargo test --release --locked --target "$TARGET" -p tengen-engine -p tengen-piskvork
+      - run: cargo build --release --locked --target "$TARGET" -p tengen-piskvork
+      - name: Check the binary and package it
         run: |
-          name="tengen-${TAG}-${{ matrix.target }}"
+          name="tengen-$TAG-$TARGET"
+          exe="pbrain-tengen${{ matrix.exe }}"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/pbrain-tengen${{ matrix.exe }}" "$name/"
-          cp LICENSE README.md "$name/"
-          if [ "${{ matrix.exe }}" = ".exe" ]; then
+          cp "target/$TARGET/release/$exe" LICENSE README.md README.zh-TW.md CHANGELOG.md RELEASING.md "$name/"
+          test "$("$name/$exe" --version | tr -d '\r')" = "tengen ${TAG#v}"
+          printf 'ABOUT\nEND\n' | "$name/$exe" | grep -F "version=\"${TAG#v}\""
+          "$name/$exe" bench 9 | tr -d '\r' | grep -E '^nodes [1-9][0-9]*$' > "bench-$TARGET.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
             7z a "$name.zip" "$name" >/dev/null
+            7z t "$name.zip" >/dev/null
           else
             tar czf "$name.tar.gz" "$name"
+            tar tzf "$name.tar.gz"
           fi
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          # Only the archives: the staging folder's name also contains dots.
           path: |
             tengen-*.tar.gz
             tengen-*.zip
+            bench-*.txt
           if-no-files-found: error
 
   publish:
-    needs: [tag, build]
+    needs: [prepare, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.tag.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - name: Create the release
+      - name: Compare benchmarks and verify all four archives
+        run: |
+          python3 -B scripts/release.py --repository "$GITHUB_REPOSITORY" --dist dist -- "$TAG" > notes.md
+          cd dist
+          sha256sum -c SHA256SUMS
+          cat bench-*.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish once from the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist
-          files=$(ls tengen-*.tar.gz tengen-*.zip)
-          sha256sum $files > SHA256SUMS
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" $files SHA256SUMS --clobber
-          else
-            gh release create "$TAG" $files SHA256SUMS \
-              --title "Tengen ${TAG#v}" \
-              --notes-file ../.github/release-notes.md \
-              --verify-tag
+          # A retry of just this job skips the earlier check.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/releases"; then
+            echo "::error::A release already exists for $TAG"
+            exit 1
           fi
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git tag "$TAG" HEAD
+            git push origin "refs/tags/$TAG"
+          fi
+          git fetch origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --verify-tag --title "Tengen ${TAG#v}" --notes-file notes.md
