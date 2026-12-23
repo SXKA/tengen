@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "wasm": "sh scripts/build-wasm.sh",
+    "engines:check": "node scripts/engine-versions.mjs --check",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "weights": "sh scripts/fetch-rapfi-weights.sh",
