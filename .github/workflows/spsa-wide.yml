@@ -1,4 +1,5 @@
-name: SPSA (parallel)
+name: Tune Search Parameters (SPSA)
+run-name: SPSA · ${{ inputs.spec }} · ${{ inputs.rule }} · ${{ inputs.turn_ms }} ms · ${{ inputs.chains }} chains
 
 # Tune the parameters of a spec file (tuning/spsa*.txt) with several
 # independent SPSA chains in parallel, one per runner, and average what
