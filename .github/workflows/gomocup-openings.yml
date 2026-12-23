@@ -1,4 +1,7 @@
-name: Gomocup openings
+name: Import Gomocup Openings
+run-name: >-
+  Gomocup openings · ${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number)
+  || github.ref_name }}
 
 # The balanced openings Gomoku experts choose for each Gomocup, every
 # year and rule, gathered from the published results archives (which
