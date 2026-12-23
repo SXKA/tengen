@@ -26,22 +26,38 @@ jobs:
       - name: Download the archives
         run: |
           mkdir -p archives
-          for year in $(seq 2006 2026); do
+          # Start the larger, more recent archives first. Only the two
+          # years before the first published ZIP may return 404.
+          seq 2026 -1 2006 | xargs -P 4 -n 1 bash -ec '
+            year=$1
             url="https://gomocup.org/static/tournaments/$year/results/gomocup${year}results.zip"
-            if curl -fsSL --retry 2 -o "archives/$year.zip" "$url"; then
-              echo "$year: $(stat -c %s "archives/$year.zip") bytes"
-            else
-              echo "$year: not found"
-              rm -f "archives/$year.zip"
-            fi
-          done
-      - name: Unpack
+            zip="archives/$year.zip"
+            for attempt in 1 2 3; do
+              if status=$(curl --http1.1 -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
+                  --continue-at - -w "%{http_code}" -o "$zip" "$url"); then
+                test -s "$zip"
+                echo "$year: $(stat -c %s "$zip") bytes"
+                exit 0
+              fi
+              if [[ "$status" == 404 && "$year" -lt 2008 ]]; then
+                echo "$year: no published archive"
+                exit 0
+              fi
+              echo "$year: download attempt $attempt failed (HTTP $status)" >&2
+            done
+            exit 1
+          ' download
+      - name: Read opening files
+        shell: python3 {0}
         run: |
-          mkdir -p x
-          for z in archives/*.zip; do
-            unzip -q -o "$z" -d "x/$(basename "$z" .zip)" || true
-          done
-          find x -iname "*opening*.txt" | sort
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          for archive in sorted(Path("archives").glob("*.zip")):
+              with ZipFile(archive) as results:
+                  for name in results.namelist():
+                      if "opening" in name.lower() and name.lower().endswith(".txt"):
+                          print(results.extract(name, Path("x") / archive.stem))
       # Gomocup writes each opening on one line as x,y pairs counted from
       # the board's centre, Black first; the books here use cells counted
       # from the corner, one move per word.
@@ -78,6 +94,8 @@ jobs:
                           continue
                       seen.add(key)
                       lines.append(" ".join(f"{x},{y}" for x, y in cells) + f" ; gomocup {year}")
+              if not lines:
+                  raise ValueError(f"No openings found for {book}")
               with open(f"books/{book}.txt", "w") as out:
                   out.write(f"# Gomocup openings for {book}, chosen by Gomoku and renju experts\n")
                   out.write("# for each year's tournament (year after the ;), from the results\n")
