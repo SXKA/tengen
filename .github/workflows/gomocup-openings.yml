@@ -7,13 +7,16 @@ run-name: >-
 # year and rule, gathered from the published results archives (which
 # also hold the openings) and turned into this repository's opening
 # books (printed in the log and uploaded; they live in
-# crates/arena/openings/gomocup/). Runs on changes to this file so its
+# crates/arena/openings/gomocup/). Runs on changes to the importer so its
 # output can be checked.
 
 on:
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/gomocup-openings.yml]
+    paths:
+      - .github/workflows/gomocup-openings.yml
+      - scripts/gomocup_openings.py
+      - scripts/test_gomocup_openings.py
 
 permissions:
   contents: read
@@ -23,41 +26,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Download the archives
-        run: |
-          mkdir -p archives
-          # Start the larger, more recent archives first. Only the two
-          # years before the first published ZIP may return 404.
-          seq 2026 -1 2006 | xargs -P 4 -n 1 bash -ec '
-            year=$1
-            url="https://gomocup.org/static/tournaments/$year/results/gomocup${year}results.zip"
-            zip="archives/$year.zip"
-            for attempt in 1 2 3; do
-              if status=$(curl --http1.1 -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
-                  --continue-at - -w "%{http_code}" -o "$zip" "$url"); then
-                test -s "$zip"
-                echo "$year: $(stat -c %s "$zip") bytes"
-                exit 0
-              fi
-              if [[ "$status" == 404 && "$year" -lt 2008 ]]; then
-                echo "$year: no published archive"
-                exit 0
-              fi
-              echo "$year: download attempt $attempt failed (HTTP $status)" >&2
-            done
-            exit 1
-          ' download
-      - name: Read opening files
-        shell: python3 {0}
-        run: |
-          from pathlib import Path
-          from zipfile import ZipFile
-
-          for archive in sorted(Path("archives").glob("*.zip")):
-              with ZipFile(archive) as results:
-                  for name in results.namelist():
-                      if "opening" in name.lower() and name.lower().endswith(".txt"):
-                          print(results.extract(name, Path("x") / archive.stem))
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test partial ZIP downloads
+        run: python3 -B scripts/test_gomocup_openings.py
+      - name: Read opening files from the results archives
+        run: python3 -B scripts/gomocup_openings.py
       # Gomocup writes each opening on one line as x,y pairs counted from
       # the board's centre, Black first; the books here use cells counted
       # from the corner, one move per word.
