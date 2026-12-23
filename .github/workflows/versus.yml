@@ -1,4 +1,12 @@
-name: Versus Rapfi
+name: Run Rapfi Matches
+run-name: >-
+  ${{ inputs.players == 'rapfi-candidates' && format('Rapfi candidates · {0}', inputs.rapfi_candidates)
+  || inputs.players == 'rapfi' && 'Rapfi self-play'
+  || format('Tengen vs Rapfi ({0})', inputs.opponents) }}
+  · ${{ inputs.book }} · ${{ inputs.rule }} ${{ inputs.size }}×${{ inputs.size }}
+  · ${{ inputs.players == 'tengen' && inputs.tengen_turn_ms
+  && format('{0}/', inputs.tengen_turn_ms) || '' }}${{ inputs.turn_ms }} ms
+  · ${{ inputs.games }} games${{ inputs.players == 'tengen' && inputs.opponents == 'both' && ' each' || '' }}
 
 # Measure Tengen against Rapfi (https://github.com/dhbloo/rapfi), the
 # strongest open-source gomoku engine: once with its NNUE evaluation and once

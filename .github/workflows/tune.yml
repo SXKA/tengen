@@ -1,4 +1,7 @@
-name: Tune
+name: Tune Evaluation and Move Ordering
+run-name: >-
+  Tune · ${{ inputs.mode }} · ${{ inputs.rule }}
+  · ${{ inputs.reuse_run && format('reuse run {0}', inputs.reuse_run) || format('{0} nodes', inputs.nodes) }}
 
 # Self-play games on several machines at once, fit the evaluation and the
 # move-ordering tables to them, and check the fitted weights against the

@@ -1,4 +1,7 @@
-name: SPRT (parallel)
+name: SPRT
+run-name: >-
+  SPRT · ${{ github.ref_name }} · ${{ inputs.rule }} · ${{ inputs.book }}
+  · ${{ inputs.turn_ms }} ms · ${{ inputs.engine_threads }} thread${{ inputs.engine_threads == '2' && 's' || '' }}
 
 # Build once and run complete 800-game waves. A verdict emits the next
 # shard plan only while the accumulated SPRT is undecided and below cap.
