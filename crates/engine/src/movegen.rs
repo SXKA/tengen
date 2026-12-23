@@ -210,6 +210,25 @@ fn counter_fours(board: &Board, us: Color) -> impl Iterator<Item = Pos> + '_ {
         .take(limit)
 }
 
+/// Find the opponent's open fours, double fours or four-threes in board order.
+/// Each makes a four in a five-cell window with three stones already in it.
+/// At most one intervening cell can be empty, so a stone is at most two
+/// steps away along the line. Every candidate range covers those two steps.
+fn threat_points(board: &Board, them: Color, threat: Pattern4) -> Vec<Pos> {
+    let mut points = Vec::with_capacity(8);
+    if board.rule() == Rule::Freestyle {
+        let count = board.p4_count(them, threat) as usize;
+        points.extend(board.candidates().filter(|&p| board.p4(p, them) == threat).take(count));
+    } else {
+        points.extend(
+            board
+                .area_cells()
+                .filter(|&p| board.is_empty(p) && board.p4(p, them) == threat),
+        );
+    }
+    points
+}
+
 fn generate_defences(
     board: &mut Board,
     moves: &mut Vec<ScoredMove>,
@@ -230,12 +249,8 @@ fn generate_defences(
             out.push(pos);
         }
     };
-    let mut points = Vec::with_capacity(8);
-    for point in board.area_cells() {
-        if !board.is_empty(point) || board.p4(point, them) != Pattern4::BFlex4 {
-            continue;
-        }
-        points.push(point);
+    let points = threat_points(board, them, Pattern4::BFlex4);
+    for &point in &points {
         mark(point, &mut try_cells);
         for dir in 0..4 {
             if board.pattern(point, them, dir) < Pattern::B4 {
@@ -248,11 +263,6 @@ fn generate_defences(
                     mark(q, &mut try_cells);
                 }
             }
-        }
-        // The count includes every empty cell. Once all threats are
-        // accounted for, the remaining rows cannot add a defence point.
-        if board.rule() == Rule::Freestyle && points.len() == board.p4_count(them, Pattern4::BFlex4) as usize {
-            break;
         }
     }
 
@@ -305,12 +315,8 @@ fn generate_four_three_defences(
             out.push(pos);
         }
     };
-    let mut points = Vec::with_capacity(8);
-    for point in board.area_cells() {
-        if !board.is_empty(point) || board.p4(point, them) != Pattern4::CBlock4Flex3 {
-            continue;
-        }
-        points.push(point);
+    let points = threat_points(board, them, Pattern4::CBlock4Flex3);
+    for &point in &points {
         mark(point, &mut try_cells);
         for dir in 0..4 {
             if board.pattern(point, them, dir) < Pattern::B3 {
@@ -323,11 +329,6 @@ fn generate_four_three_defences(
                     mark(q, &mut try_cells);
                 }
             }
-        }
-        // The count includes every empty cell. Once all threats are
-        // accounted for, the remaining rows cannot add a defence point.
-        if board.rule() == Rule::Freestyle && points.len() == board.p4_count(them, Pattern4::CBlock4Flex3) as usize {
-            break;
         }
     }
     // Rapfi's counter-defences against a single four-three point: once its
@@ -553,6 +554,24 @@ mod tests {
         assert_eq!(kind, Gen::Moves { forced: true });
         // With room on both sides only the adjacent ends stop the open four.
         assert_eq!(cells, vec![Pos::new(5, 5), Pos::new(9, 5)]);
+    }
+
+    #[test]
+    fn a_double_four_can_be_two_steps_from_the_nearest_stone() {
+        use crate::board::CandidateRange;
+        let mut board = Board::with_candidates(15, Rule::Freestyle, CandidateRange::Square1Line2);
+        // At the corner both fours have a gap next to the new stone.
+        for (x, y) in [(2, 0), (0, 2), (3, 0), (0, 3), (4, 0), (0, 4)] {
+            board.play(Pos::new(x, y));
+            board.pass();
+        }
+        let points = threat_points(&board, Color::Black, Pattern4::BFlex4);
+        assert!(points.contains(&Pos::new(0, 0)));
+        let expected: Vec<_> = board
+            .area_cells()
+            .filter(|&p| board.is_empty(p) && board.p4(p, Color::Black) == Pattern4::BFlex4)
+            .collect();
+        assert_eq!(points, expected);
     }
 
     #[test]
