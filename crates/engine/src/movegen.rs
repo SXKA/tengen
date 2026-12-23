@@ -194,6 +194,22 @@ fn stops_all(board: &Board, points: &[Pos], them: Color, pos: Pos, threat: Patte
     Some(true)
 }
 
+/// All our counter-fours in candidate order. The whole-board count bounds
+/// the filtered list even with a narrow candidate range. Count each four
+/// before deduplicating it against the direct defences.
+#[inline]
+fn counter_fours(board: &Board, us: Color) -> impl Iterator<Item = Pos> + '_ {
+    let limit = if board.rule() == Rule::Freestyle {
+        board.p4_count_at_least(us, Pattern4::EBlock4) as usize
+    } else {
+        usize::MAX
+    };
+    board
+        .candidates()
+        .filter(move |&pos| board.p4(pos, us) >= Pattern4::EBlock4)
+        .take(limit)
+}
+
 fn generate_defences(
     board: &mut Board,
     moves: &mut Vec<ScoredMove>,
@@ -240,10 +256,8 @@ fn generate_defences(
         }
     }
 
-    for pos in board.candidates() {
-        if board.p4(pos, us) >= Pattern4::EBlock4 {
-            mark(pos, &mut try_cells);
-        }
+    for pos in counter_fours(board, us) {
+        mark(pos, &mut try_cells);
     }
 
     let forbid = forbids(board);
@@ -361,10 +375,8 @@ fn generate_four_three_defences(
             }
         }
     }
-    for pos in board.candidates() {
-        if board.p4(pos, us) >= Pattern4::EBlock4 {
-            mark(pos, &mut try_cells);
-        }
+    for pos in counter_fours(board, us) {
+        mark(pos, &mut try_cells);
     }
 
     let forbid = forbids(board);
@@ -541,6 +553,18 @@ mod tests {
         assert_eq!(kind, Gen::Moves { forced: true });
         // With room on both sides only the adjacent ends stop the open four.
         assert_eq!(cells, vec![Pos::new(5, 5), Pos::new(9, 5)]);
+    }
+
+    #[test]
+    fn counter_fours_include_later_moves_after_a_shared_defence() {
+        // Black can block White's open three and make a four at (5, 5).
+        let mut board = board_with(&[(5, 6), (6, 5), (5, 7), (7, 5), (5, 8), (8, 5)]);
+        let shared = Pos::new(5, 5);
+        let later = Pos::new(5, 9);
+        let (kind, cells) = generated(&mut board);
+        assert_eq!(kind, Gen::Moves { forced: true });
+        assert_eq!(cells.iter().filter(|&&p| p == shared).count(), 1);
+        assert!(cells.contains(&later));
     }
 
     #[test]
