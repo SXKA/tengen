@@ -2,115 +2,104 @@
 
 [![CI](https://github.com/SXKA/tengen/actions/workflows/ci.yml/badge.svg)](https://github.com/SXKA/tengen/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/授權-GPLv3-blue.svg)](LICENSE)
-[![English](https://img.shields.io/badge/lang-English-red.svg)](README.md)
 
-Tengen 是用 Rust 寫的五子棋與連珠引擎。它可以編譯成 WebAssembly 在瀏覽器裡下，也能以
-`pbrain-tengen` 的形式在 Piskvork 等 [Gomocup](https://gomocup.org/) 對戰平台上使用。
+**[線上對弈](https://tengen-bice.vercel.app/) · [下載引擎](https://github.com/SXKA/tengen/releases/latest) · [技術文件](https://github.com/SXKA/tengen/wiki) · [English](README.md)**
 
-天元是棋盤正中央的點，多數對局從這裡開始。
+Tengen 是用 Rust 撰寫的五子棋與連珠引擎，以傳統棋型估值和搜尋選擇著法。
+同一套核心可透過 WebAssembly 在瀏覽器執行，也能透過 Piskvork 協定參加
+[Gomocup](https://gomocup.org/) 對戰。天元是棋盤正中央的交叉點。
 
-## 開始下棋
+## 對弈與回看
 
-- **瀏覽器**：打開 [tengen-bice.vercel.app](https://tengen-bice.vercel.app)。引擎在你的瀏覽器（Web Worker）裡運算，不會把棋局送到伺服器。
-- **看引擎對戰**：網站的「觀戰」模式讓兩個引擎對下，每個引擎都在你瀏覽器裡各自的 Worker 執行：Tengen、
-  [Rapfi](https://github.com/dhbloo/rapfi)（可用 NNUE，選用時才下載；或傳統估值）、郝天一的
-  [SlowRenju](https://github.com/wind23/SlowRenju)，以及 [Piskvork](https://github.com/plastovicka/Piskvork) 內建、
-  Petr Laštovička 的 Pela。兩種模式都可以在棋子上顯示手序。
-- **Piskvork 等 Gomocup 平台**：到 [Releases](https://github.com/SXKA/tengen/releases/latest) 下載對應系統的
-  `pbrain-tengen`，加入成 brain 即可。支援 5×5 到 20×20 的棋盤，以及 Piskvork 協定的所有規則。
+- **對弈**可選 15×15 或 20×20 棋盤。滑鼠點一下落子，觸控螢幕點兩下確認。
+  也能將焦點移到棋盤，用方向鍵選點、Enter 落子。搜尋在本機的 Web Worker 執行。
+- **觀戰**可分別設定黑白雙方的思考時間。試試讓 Tengen 對上 Rapfi classical、SlowRenju 或 Pela。
+  選單會依規則和裝置標示可用引擎。頁尾的「引擎版本」可查原始碼提交。
+- **回看棋譜**可在輪到你、對局結束或觀戰暫停時使用。點選棋譜中的任一手，或在棋譜內用
+  ←、→ 逐手瀏覽，Home 回到空盤，End 回到最新一手。回看會保留後續著法，悔棋才會撤回。
+- **離線對弈**請下載對應作業系統的 `pbrain-tengen`，在 Piskvork 加入為 brain。
+  原生引擎支援 5×5 到 20×20 的正方形棋盤。
 
 ## 規則
 
 | `INFO rule` | 規則 | 勝利條件 |
 | --- | --- | --- |
 | 0 | 自由 | 五子或以上連線 |
-| 1 | 標準 | 剛好五子；長連不算 |
-| 4 | 連珠 | 黑棋剛好五子，且不能下長連、四四、三三（禁手）；白棋五子以上 |
+| 1 | 標準 | 剛好五子，長連不算 |
+| 4 | 連珠 | 黑棋剛好五子，且不能下長連、四四、三三（禁手），白棋五子以上 |
 | 8 | 自由 Caro | 六子以上，或兩端沒有都被棋子擋住的五子 |
-| 9 | Caro（Gomocup） | 剛好五子，且兩端沒有都被棋子擋住；棋盤邊緣不算擋 |
+| 9 | Caro（Gomocup） | 剛好五子，且兩端沒有都被棋子擋住，棋盤邊緣不算擋 |
 
 規則數字再加 2（連續對局）也支援：裁判標成不屬於任何一方的子（`BOARD` 的第 3 種）會同時擋住雙方。brain 也會回應 swap2
 開局的 `SWAP2BOARD`。
 
 勝利條件和連珠禁手都在 CI 裡用數千個隨機局面與 [Gomocup 官方裁判程式](https://github.com/Gomocup/GomocupJudge) 逐點比對。
 
-## 運作方式
+## 從原始碼建置
 
-設計參考頂尖的傳統五子棋引擎，特別是 [Rapfi](https://github.com/dhbloo/rapfi)，但不使用神經網路：
+### 原生引擎
 
-- **位元棋盤**：每種顏色、每個方向、每一條線各用一個位元遮罩表示，任一格周圍的窗口只需一次位移。
-- **棋型表**：2¹⁸ 項的查表判斷每個 9 格窗口的單線棋型（活三、衝四等）。其他規則要多看一格，才分得出五連與長連、
-  以及 Caro 裡的棋子和棋盤邊緣，所以每種規則、每種顏色各有一張 2²⁰ 項的表。每個空格為黑白雙方各用 16 位元儲存四個方向的棋型，
-  每個方向占 4 位元。引擎用這個索引查出與方向順序無關的組合編碼，並快取該編碼和組合類別（四三、雙三等）。
-  落子時只更新那四條線上的格子。
-- **連珠**：長連和四四直接從表裡讀出。三三要兩個三都能用「本身不是禁手」的一手變成活四才算禁手，這點用實際試下、遞迴檢查。
-  黑棋絕不下禁手；白棋的衝四若只能擋在禁手上，白棋就贏。
-- **線性估值**：每個空格依組合編碼提供分數，再加上「雙方各有哪些先手」的威脅項。表分成開局與後盤兩張，依盤上子數漸變
-  （tapered evaluation）。權重用自我對弈的勝負做邏輯迴歸擬合（Texel tuning），是量出來的而不是猜的。
-- **學出來的著法排序**：依「這手建立了什麼、擋掉了什麼」的組合編碼給分，分數擬合自我對弈實際下的著法。
-- **搜尋**：迭代加深的主要變例搜尋（PVS）、期望窗口、無鎖同形表；能找出連續衝四勝（VCF）的威脅空間靜態搜尋；對活三的
-  防守點逐一試下驗證；強制應手延伸；反向無益剪枝、razoring、後期著法剪枝與縮減、fail-high reduction。以 Lazy SMP 使用所有 CPU 核心，瀏覽器
-  裡也一樣：額外的 Web Worker 透過共享的 WebAssembly 記憶體一起搜尋。
-
-各部分的細節請看 [wiki](https://github.com/SXKA/tengen/wiki)。
-
-## 建置
-
-需要 Rust 1.97 以上。
+使用 Rust 1.97 以上版本，在專案根目錄執行
 
 ```sh
-cargo build --release -p tengen-piskvork   # 產生 target/release/pbrain-tengen
+cargo build --release -p tengen-piskvork
+printf 'START 15\nABOUT\nEND\n' | target/release/pbrain-tengen
+target/release/pbrain-tengen bench
 cargo test --workspace --release
-target/release/pbrain-tengen bench         # 深度 7 的節點數與速度
 ```
 
-網頁版需要 Node.js 22 與 `wasm32-unknown-unknown` 目標：
+協定檢查會印出 `OK` 和引擎資訊。Windows 的執行檔位於 `target\release\pbrain-tengen.exe`。
+
+### 瀏覽器
+
+需要 Node.js 22 和 rustup。建置腳本會安裝指定的 Rust 工具鏈、Wasm 編譯目標和
+`rust-src`，再產生單執行緒與共享記憶體兩種模組。
 
 ```sh
-rustup target add wasm32-unknown-unknown
 cd web
 npm ci
-npm run wasm   # 產生 src/engine/tengen.wasm
+npm run wasm
 npm run dev
 ```
 
-多執行緒版本（`tengen-mt.wasm`）還需要 `rust-src` 元件。部署到 Vercel 時把專案根目錄設成 `web`，建置腳本會安裝 Rust，
-`vercel.json` 則送出共享記憶體所需的跨來源隔離標頭。
+修改 Rust 後請重新執行 `npm run wasm`。依序用 `npm run lint`、`npm test` 和 `npm run build`
+檢查網頁。[Vite](web/vite.config.ts) 和 [Vercel](web/vercel.json) 都設有跨來源隔離標頭。
+無法使用共享記憶體時，Tengen 會退回單執行緒。
 
-## 驗證修改
+執行 `npm run engines:check` 可比對 [Rapfi](web/public/engines/rapfi/NOTICE.md)、
+模型庫、[SlowRenju 和 Pela](web/public/engines/classic/NOTICE.md) 的鎖定版本與上游預設分支。
+檢查只會列出差異。若需更新，透過 [Rapfi](.github/workflows/rapfi-wasm.yml)
+或 [Classic](.github/workflows/classic-wasm.yml) 工作流程建置，再送交審查。
 
-搜尋或估值的修改要能贏棋才會留下。`tengen-arena` 從隨機的均勢開局讓兩個 brain 對戰，每個開局交換先後各下一盤，
-並以序貫機率比檢定（SPRT）決定何時停止：
+## 引擎設計
+
+1. [棋盤](crates/engine/src/board.rs) 用位元遮罩表示通過每個交叉點的四條線。
+   落子時只更新受影響的棋型編碼與威脅數量。
+2. [估值](crates/engine/src/eval.rs) 隨手數混合開局與中後盤權重，權重來自自我對弈。
+   [著法生成](crates/engine/src/movegen.rs) 同時考慮一手棋建立和阻止的威脅。
+3. [搜尋](crates/engine/src/search.rs) 採用迭代加深、主要變例搜尋、同形表和連續衝四搜尋（VCF）。
+   可使用多執行緒時，Lazy SMP 讓各執行緒共用同形表。
+
+## 驗證棋力改動
+
+分別建置候選版和基準版，保留兩份執行檔。以下指令可在本機比較兩版棋力。
 
 ```sh
 cargo build --release -p tengen-arena
 target/release/tengen-arena --new path/to/new/pbrain-tengen --base path/to/old/pbrain-tengen \
-    --games 4000 --turn-ms 100 --sprt 0,10
+  --games 4000 --turn-ms 100 --sprt 0,5
 ```
 
-GitHub Actions 的 **SPRT (parallel)** 比較指定分支和 `base`（預設 `master`）。建議用完整提交 SHA 固定基準。
-`games` 是總局數上限，可填 2 到 16,000 的偶數。每批最多 800 局，同開局換色，分片共用種子並各自取得不同的配對編號。
-整批完成後才合併歷來所有配對，計算累積 LLR。預設假設為 0 與 +5 Elo，兩種錯誤率各 5%，界線為 ±2.944。
-越界即停止，達到上限仍未越界則結論未定。請以最後一批的判定為準，工作流程綠燈本身不代表 H1 通過。
-缺少分片、對局錯誤或統計不符都會使測試失敗。建議優先跑完 SPRT 再安排 Rapfi 長時限對戰，以免占滿執行機器。
-對 Rapfi 的固定局數測試仍會下完全部對局。
+[平行 SPRT](.github/workflows/sprt-wide.yml) 對每個開局交換先後各下一局。
+事先指定基準 SHA 和局數上限，每批最多 400 對，全部分片齊備才計算累積對數概似比。
+在 0 與 +5 Elo、兩類錯誤率各 5% 的設定下，界線為 ±2.944。
+請讀最後一批的 **verdict**。H1 支持修改，H0 否決修改，達到上限仍在界線之間則未定論。
+缺少分片或對局出錯時，該次比較無效。
 
-平行 SPRT 預設每方使用一個搜尋執行緒。把 `engine_threads` 設為 `2`，雙方就都用兩個執行緒，
-每台執行機器每兩個可用 CPU 最多同時下一局。每個分片都會記錄雙方設定和並行局數，方便核對。
-本機可用 `--engine-threads 2` 指定相同設定。
-
-**Tune** 工作流程用 `tengen-tune`
-在指定規則下產生自我對弈棋譜、擬合新的估值權重，並檢定它是否比現有權重強；每種規則可以有自己的權重
-（`crates/engine/src/weights-規則.txt`，沒有就用自由規則的 `weights.txt`）。**Versus Rapfi** 工作流程會編譯
-[Rapfi](https://github.com/dhbloo/rapfi)，分別用它的 NNUE 和傳統估值跟 Tengen 對下固定盤數，量出和最強開源引擎的差距。
-
-只測傳統估值時，在 **Versus Rapfi** 選 `players=tengen`、`opponents=classical`。比較兩版時固定 `seed`、
-開局庫、規則、盤數和時限，並將 `tengen_turn_ms` 留空，雙方即可在同一批開局使用相同時限。
-對戰摘要會列出每方超過單手時限的次數，包含排程和通訊耗時。裁判有額外的容許時間，超過標稱時限的手數和超時判負的局數分開統計。
-
-網站上的其他引擎由兩個手動工作流程編譯，結果推到一個分支等待 pull request：**Rapfi WASM** 用 Emscripten 編譯
-Rapfi；**Classic engines WASM** 用 `engines/` 裡的相容層編譯原本只支援 Windows 的 Pela 與 SlowRenju。這個相容層
-也能在本機測試：`sh engines/build.sh pela PISKVORK路徑 out native` 會產生講 Piskvork 協定的 `pbrain-pela`。
+[Versus Rapfi](.github/workflows/versus.yml) 採固定局數。對 Rapfi 傳統估值版進行等時對戰時，
+設 `players=tengen` 和 `opponents=classical`，留空 `tengen_turn_ms`。
+比較版本時固定開局庫、種子、規則、執行緒與時限。
+配對得分、超時處理與信賴區間請見[驗證指南](https://github.com/SXKA/tengen/wiki/Testing)。
 
 ## 目錄結構
 
