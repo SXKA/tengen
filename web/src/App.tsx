@@ -1,83 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { GameRecord } from "./components/Record";
+import { Versions } from "./components/Versions";
 import { Board, type Ghost, type StoneColor } from "./components/Board";
-import { WatchPanel, THINK_TIMES } from "./components/WatchPanel";
+import { WatchPanel } from "./components/WatchPanel";
 import { WinBar } from "./components/WinBar";
 import { EngineClient } from "./engine/client";
 import { RULES, unpack, type Packed, type RuleId, type SearchInfo, type Snapshot } from "./engine/protocol";
-import { coordinate, defaultLang, text, type Lang } from "./i18n";
-import { ENGINES, type EngineId } from "./match/catalog";
+import { coordinate, text } from "./i18n";
+import { LEVELS, SIZES, loadSettings, saveSettings, type Mode, type Settings } from "./settings";
 import type { Side } from "./match/match";
 import { useMatch } from "./match/useMatch";
 
-/** Think time and depth cap per strength level. */
-const LEVELS = [
-  { ms: 400, depth: 3 },
-  { ms: 700, depth: 0 },
-  { ms: 2500, depth: 0 },
-  { ms: 7000, depth: 0 },
-];
-const SIZES = [15, 20];
 const HINT_MS = 1200;
-
-type Mode = "play" | "watch";
-
-interface Settings {
-  mode: Mode;
-  human: StoneColor;
-  level: number;
-  size: number;
-  rule: RuleId;
-  threats: boolean;
-  /** Move numbers on the stones. */
-  numbers: boolean;
-  lang: Lang;
-  /** Engine matches: who plays each side, for how long a move. */
-  engines: Record<Side, EngineId>;
-  ms: Record<Side, number>;
-  randomOpening: boolean;
-}
-
-const STORAGE_KEY = "tengen.settings";
-
-function loadSettings(): Settings {
-  const fallback: Settings = {
-    mode: "play",
-    human: "black",
-    level: 1,
-    size: 15,
-    rule: "freestyle",
-    threats: false,
-    numbers: false,
-    lang: defaultLang(),
-    engines: { black: "tengen", white: "rapfi-classical" },
-    ms: { black: 1000, white: 1000 },
-    randomOpening: false,
-  };
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Settings>;
-    const settings = { ...fallback, ...saved };
-    if (!RULES.includes(settings.rule)) settings.rule = fallback.rule;
-    if (settings.mode !== "watch") settings.mode = "play";
-    const known = (id: unknown) => ENGINES.some((e) => e.id === id);
-    settings.engines = {
-      black: known(settings.engines?.black) ? settings.engines.black : fallback.engines.black,
-      white: known(settings.engines?.white) ? settings.engines.white : fallback.engines.white,
-    };
-    const time = (ms: unknown, side: Side) => (THINK_TIMES.includes(ms as number) ? (ms as number) : fallback.ms[side]);
-    settings.ms = { black: time(settings.ms?.black, "black"), white: time(settings.ms?.white, "white") };
-    return settings;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveSettings(settings: Settings) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    // Storage can be unavailable (private mode); settings then last for the visit.
-  }
-}
 
 type Phase = "loading" | "human" | "engine" | "hint" | "over";
 
@@ -92,7 +26,8 @@ export function App() {
   const [info, setInfo] = useState<{ info: SearchInfo; color: StoneColor; ply: number } | null>(null);
   const [hint, setHint] = useState<Packed | null>(null);
   const [previewLine, setPreviewLine] = useState(false);
-  const [tapPending, setTapPending] = useState(false);
+  const [tapPending, setTapPending] = useState<Packed | null>(null);
+  const [review, setReview] = useState<{ position: Snapshot; ply: number } | null>(null);
 
   const t = text[settings.lang];
   const engine = useRef<EngineClient | null>(null);
@@ -122,11 +57,19 @@ export function App() {
   const startGame = useCallback((size: number, rule: RuleId) => {
     const client = engine.current;
     if (!client) return;
-    generation.current++;
+    const game = ++generation.current;
+    setSnapshot(null);
+    setTapPending(null);
+    setPreviewLine(false);
     setInfo(null);
     setHint(null);
     setPhase("loading");
-    client.newGame(size, rule).then(setSnapshot, () => {});
+    client.newGame(size, rule).then(
+      (next) => {
+        if (game === generation.current) setSnapshot(next);
+      },
+      () => {},
+    );
   }, []);
 
   /** Sets up `moves` again in a new worker, after the old one stopped answering. */
@@ -198,7 +141,17 @@ export function App() {
     const client = engine.current;
     if (!client || phase !== "human") return;
     setHint(null);
-    client.play(move).then(setSnapshot, () => {});
+    const game = generation.current;
+    setPreviewLine(false);
+    setPhase("loading");
+    client.play(move).then(
+      (next) => {
+        if (game === generation.current) setSnapshot(next);
+      },
+      () => {
+        if (game === generation.current) setPhase("human");
+      },
+    );
   };
 
   const newGame = (patch: Partial<Settings> = {}) => {
@@ -210,6 +163,10 @@ export function App() {
       // A running search cannot be interrupted, so replace the worker; it
       // starts the new game once it is ready.
       generation.current++;
+      setPreviewLine(false);
+      setInfo(null);
+      setHint(null);
+      setSnapshot(null);
       setPhase("loading");
       settingsRef.current = next;
       client.restart();
@@ -225,6 +182,8 @@ export function App() {
     settingsRef.current = { ...settings, mode };
     update({ mode });
     generation.current++;
+    setTapPending(null);
+    setPreviewLine(false);
     setInfo(null);
     setHint(null);
     if (mode === "watch") {
@@ -245,6 +204,15 @@ export function App() {
   const shown = watching ? watch.state.snapshot : snapshot;
   const over = watching ? watch.state.status === "over" : phase === "over";
   const moves = shown?.moves ?? [];
+  // Review is a read-only slice of one snapshot. Never send replay moves to a worker.
+  const canReview = over || (watching ? watch.state.status === "paused" && !watch.state.thinking : phase === "human");
+  const ply = canReview && review && review.position === shown ? review.ply : moves.length;
+  const reviewing = ply < moves.length;
+  const jump = (index: number) => {
+    setTapPending(null);
+    setPreviewLine(false);
+    setReview(shown && index < moves.length ? { position: shown, ply: index } : null);
+  };
   const size = shown?.size ?? settings.size;
   const toMove = sideToMove(moves);
   // Black's forbidden points, marked while Black is to move.
@@ -262,9 +230,20 @@ export function App() {
   const undo = () => {
     const client = engine.current;
     if (!client || !canUndo) return;
-    generation.current++;
+    const game = ++generation.current;
+    setPreviewLine(false);
+    setInfo(null);
+    setTapPending(null);
     setHint(null);
-    client.undo(undoCount).then(setSnapshot, () => {});
+    setPhase("loading");
+    client.undo(undoCount).then(
+      (next) => {
+        if (game === generation.current) setSnapshot(next);
+      },
+      () => {
+        if (game === generation.current) setPhase(phase);
+      },
+    );
   };
 
   const askHint = () => {
@@ -272,6 +251,8 @@ export function App() {
     if (!client || phase !== "human") return;
     const game = generation.current;
     searching.current = { color: settings.human, ply: moves.length };
+    setTapPending(null);
+    setPreviewLine(false);
     setPhase("hint");
     client
       .think(HINT_MS)
@@ -379,25 +360,55 @@ export function App() {
         <div className="board-frame">
           <Board
             size={size}
-            moves={moves}
-            five={shown?.five ?? []}
+            key={size}
+            moves={reviewing ? moves.slice(0, ply) : moves}
+            five={reviewing ? [] : (shown?.five ?? [])}
             human={settings.human}
-            interactive={!watching && phase === "human"}
-            ghosts={ghosts}
-            forbidden={forbidden}
-            threats={settings.threats && !over ? (shown?.threats ?? null) : null}
+            interactive={!reviewing && !watching && phase === "human"}
+            ghosts={reviewing ? [] : ghosts}
+            forbidden={reviewing ? [] : forbidden}
+            threats={!reviewing && settings.threats && !over ? (shown?.threats ?? null) : null}
             numbers={settings.numbers}
             label={t.boardLabel(size)}
             onPlace={place}
-            onPending={setTapPending}
+            pending={tapPending}
+            onPending={(point) => {
+              setHint(null);
+              setTapPending(point);
+            }}
           />
         </div>
 
         <aside className="panel">
+          {watching && reviewing && (
+            <div className="actions watch-actions review">
+              <button className="primary" onClick={() => jump(moves.length)}>
+                {t.live}
+              </button>
+            </div>
+          )}
+          {moves.length > 0 && (
+            <GameRecord moves={moves} t={t} name={name} ply={ply} jump={canReview ? jump : undefined} />
+          )}
+
           {engineError !== null ? (
             <section className="status" role="alert">
               <h1 className="status-text">{t.engineFailed}</h1>
               <p className="status-note">{t.engineFailedNote(engineError)}</p>
+            </section>
+          ) : reviewing ? (
+            <section className="status review">
+              <div aria-live="polite">
+                <h1 className="status-text">{t.review}</h1>
+                <p className="status-note">
+                  {ply === 0 ? t.jumps[0] : t.lastMove(colorName(ply % 2 ? "black" : "white"), name(moves[ply - 1]))}
+                </p>
+              </div>
+              {!watching && (
+                <button className="primary" onClick={() => jump(moves.length)}>
+                  {t.live}
+                </button>
+              )}
             </section>
           ) : watching ? (
             <WatchPanel
@@ -449,20 +460,22 @@ export function App() {
                 <p className="status-note">
                   {finished
                     ? t.fiveBy(colorName(finished))
-                    : phase === "human" && tapPending
+                    : phase === "human" && tapPending !== null
                       ? t.tapAgain
-                      : phase === "human" && moves.length === 0
-                        ? t.firstMove
-                        : phase === "human" && forbidden.length > 0
-                          ? t.forbiddenNote(forbidden.length)
-                          : hint !== null && phase === "human"
-                            ? t.hintIs(name(hint))
+                      : hint !== null && phase === "human"
+                        ? t.hintIs(name(hint))
+                        : phase === "human" && moves.length === 0
+                          ? t.firstMove
+                          : phase === "human" && forbidden.length > 0
+                            ? t.forbiddenNote(forbidden.length)
                             : lastMove}
                 </p>
                 {pv.length > 0 && phase !== "over" && (
                   <p
                     className="line"
-                    onPointerEnter={() => setPreviewLine(true)}
+                    onPointerMove={(e) => {
+                      if (e.pointerType === "mouse") setPreviewLine(true);
+                    }}
                     onPointerLeave={() => setPreviewLine(false)}
                     onFocus={() => setPreviewLine(true)}
                     onBlur={() => setPreviewLine(false)}
@@ -488,7 +501,7 @@ export function App() {
             </>
           )}
 
-          <details className="setup" ref={setupRef}>
+          <details className="setup" ref={setupRef} hidden={reviewing}>
             <summary>
               <span className="setup-title">{t.setup}</span>
               <span className="setup-summary">
@@ -580,6 +593,7 @@ export function App() {
 
           <div className="view" role="group" aria-label={t.view}>
             <button
+              disabled={reviewing}
               aria-pressed={settings.threats}
               onClick={() => update({ threats: !settings.threats })}
               title={t.showThreatsNote}
@@ -594,28 +608,14 @@ export function App() {
               {t.numbersShort}
             </button>
           </div>
-
-          {moves.length > 0 && (
-            <section className="record">
-              <h2>
-                {t.moves} <span className="count">{moves.length}</span>
-              </h2>
-              <ol className="kifu">
-                {moves.map((m, i) => (
-                  <li key={i} className={i % 2 === 0 ? "by-black" : "by-white"}>
-                    {name(m)}
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
         </aside>
       </main>
 
       <footer className="colophon">
         <a href="https://github.com/SXKA/tengen">{t.source}</a>
         <a href="https://github.com/SXKA/tengen/releases/latest">{t.download}</a>
-        {watching && <a href="https://github.com/SXKA/tengen/tree/master/web/public/engines">{t.engineSources}</a>}
+        <a href="https://github.com/SXKA/tengen/wiki">Wiki</a>
+        <Versions t={t} />
       </footer>
     </div>
   );

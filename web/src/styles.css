@@ -390,6 +390,11 @@ a:hover {
   gap: 8px;
 }
 
+/* Keep Pause under the pointer when the record grows or the engine changes its line. */
+.watch-actions {
+  order: -1;
+}
+
 .actions button {
   flex: 1;
 }
@@ -665,7 +670,7 @@ button.primary:hover {
   font-size: 13px;
   font-weight: 400;
   color: var(--mist);
-  margin: 0 0 6px;
+  margin: 0;
 }
 
 .record .count {
@@ -677,31 +682,95 @@ button.primary:hover {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
   gap: 2px 8px;
-  counter-reset: move;
+  position: relative;
   max-height: 220px;
   overflow-y: auto;
   font-variant-numeric: tabular-nums;
   font-size: 14px;
 }
 
-.kifu li {
-  counter-increment: move;
+.review,
+.record-head {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
 }
 
-.kifu li::before {
-  content: counter(move);
+.record {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--indigo-line);
+}
+.record-head {
+  min-height: 36px;
+  margin-bottom: 6px;
+}
+.jumps {
+  display: flex;
+  gap: 4px;
+}
+.jumps button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 38px;
+  height: 36px;
+}
+.jumps button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+.kifu button {
+  width: 100%;
+  padding: 5px 2px;
+  border-color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.kifu button:disabled {
+  opacity: 1;
+}
+.kifu button:focus-visible {
+  outline-offset: -2px;
+}
+.kifu span {
   color: var(--mist);
   font-size: 12px;
-  min-width: 1.6em;
-  text-align: right;
+  margin-right: 3px;
+}
+.kifu [aria-current="step"] button {
+  color: var(--kaya-light);
+  background: var(--indigo-deep);
+  border-color: var(--kaya);
 }
 
-/* Footer: links only */
+/* Footer */
+.versions {
+  color: var(--mist);
+}
+.versions summary {
+  cursor: pointer;
+}
+.versions dl {
+  font-size: 14px;
+  margin: 10px 0;
+}
+.versions dl div {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--indigo-line);
+}
+.versions dd {
+  margin: 0;
+}
+.versions dd a {
+  color: var(--kaya-light);
+}
 
 .colophon {
   margin-top: 20px;
@@ -715,24 +784,15 @@ button.primary:hover {
   color: var(--mist);
 }
 
-/* Wide screens: the panel is as tall as the board, the record takes what is left */
+/* Keep a long record scrollable alongside the board. */
 
 @media (min-width: 901px) {
   .panel {
-    max-height: min(calc(100vh - 92px), calc(100vw - 48px - 32px - 340px), 980px);
-  }
-
-  .record {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
+    min-width: 0;
   }
 
   .kifu {
-    max-height: none;
-    min-height: 0;
-    flex: 1;
+    max-height: 110px;
   }
 }
 
@@ -762,7 +822,7 @@ button.primary:hover {
   }
 
   .table {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
 
@@ -781,10 +841,36 @@ button.primary:hover {
   }
 
   .kifu {
-    max-height: 132px;
+    max-height: 74px;
   }
 }
 
+@media (max-width: 380px) {
+  .link-button {
+    padding: 6px 2px;
+    white-space: nowrap;
+  }
+  .seal {
+    width: 20px;
+    height: 20px;
+  }
+  .wordmark {
+    font-size: 17px;
+  }
+  .brand {
+    gap: 4px;
+  }
+  .masthead {
+    gap: 6px;
+  }
+  .modes button {
+    font-size: 13px;
+    padding: 6px 4px;
+  }
+  .actions button {
+    padding-inline: 6px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .stone-new,
   .five-line {
