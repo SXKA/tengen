@@ -31,7 +31,8 @@ interface Props {
   label: string;
   onPlace: (move: Packed) => void;
   /** Told when a first tap marks a point that a second tap would place. */
-  onPending?: (pending: boolean) => void;
+  pending: Packed | null;
+  onPending: (pending: Packed | null) => void;
 }
 
 function starPoints(size: number): [number, number][] {
@@ -62,12 +63,11 @@ export function Board({
   numbers = false,
   label,
   onPlace,
+  pending,
   onPending,
 }: Props) {
   const svg = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<Packed | null>(null);
-  // On touch screens the first tap only marks the point; a second tap places.
-  const [pending, setPending] = useState<Packed | null>(null);
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
 
   const occupied = new Map<Packed, number>();
@@ -90,17 +90,16 @@ export function Board({
 
   function place(move: Packed) {
     if (!interactive || !open(move)) return;
-    setPending(null);
-    onPending?.(false);
+    onPending(null);
     onPlace(move);
   }
 
   function onPointerUp(event: PointerEvent<SVGSVGElement>) {
+    if (event.button !== 0 || !event.isPrimary) return;
     const move = cellAt(event);
     if (move === null || !interactive || !open(move)) return;
     if (event.pointerType === "touch" && pending !== move) {
-      setPending(move);
-      onPending?.(true);
+      onPending(move);
       return;
     }
     place(move);

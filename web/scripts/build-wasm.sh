@@ -26,4 +26,5 @@ cargo build --manifest-path ../Cargo.toml -p tengen-wasm --release --target wasm
 cp "$target/wasm32-unknown-unknown/release/tengen_wasm.wasm" src/engine/tengen.wasm
 ../crates/wasm/build-threads.sh "$target"
 cp "$target/threads/wasm32-unknown-unknown/release/tengen_wasm.wasm" src/engine/tengen-mt.wasm
+node scripts/engine-versions.mjs
 echo "built tengen.wasm ($(wc -c < src/engine/tengen.wasm) bytes) and tengen-mt.wasm ($(wc -c < src/engine/tengen-mt.wasm) bytes)"

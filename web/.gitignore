@@ -2,3 +2,4 @@ node_modules
 dist
 src/engine/*.wasm
 public/engines/rapfi/weights
+src/engine/revisions.json

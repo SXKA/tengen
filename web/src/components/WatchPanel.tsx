@@ -6,8 +6,7 @@ import type { MatchState, MatchSetup } from "../match/useMatch";
 import type { Side } from "../match/match";
 import { WinBar } from "./WinBar";
 
-/** Think times offered, in milliseconds. */
-export const THINK_TIMES = [200, 500, 1000, 2000, 5000, 10000];
+import { THINK_TIMES } from "../settings";
 
 interface Props {
   t: Text;
