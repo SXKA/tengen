@@ -24,7 +24,7 @@ use tengen_engine::{Board, Engine, Info, Limits, Pos, Rule, SearchResult, bench}
 
 const ABOUT: &str = concat!(
     "name=\"Tengen\", version=\"",
-    env!("CARGO_PKG_VERSION"),
+    env!("TENGEN_VERSION"),
     "\", author=\"SXKA\", country=\"Taiwan\", www=\"https://github.com/SXKA/tengen\""
 );
 
@@ -554,7 +554,7 @@ fn main() {
             return;
         }
         Some("--version" | "-V") => {
-            println!("tengen {}", env!("CARGO_PKG_VERSION"));
+            println!("tengen {}", env!("TENGEN_VERSION"));
             return;
         }
         _ => {}
