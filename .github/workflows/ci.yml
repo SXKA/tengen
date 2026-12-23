@@ -26,9 +26,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check parallel SPRT decisions
         run: python3 -B scripts/test_sprt_batches.py
+      - name: Check release metadata and packaging
+        run: python3 -B scripts/test_release.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --release
+      - name: Check the development version
+        run: |
+          version=$(cargo run --quiet --release -p tengen-piskvork -- --version)
+          test "${version##*+dev.}" = "${GITHUB_SHA:0:12}"
+          printf 'ABOUT\nEND\n' | target/release/pbrain-tengen | grep -F "version=\"${version#tengen }\""
       - name: Benchmark
         run: |
           {
