@@ -32,8 +32,7 @@ through the Piskvork protocol. *Tengen* (天元) is the center of the board.
 | 8 | Freestyle caro | Six or more, or five not blocked by stones at both ends |
 | 9 | Caro (Gomocup) | Exactly five, not blocked by stones at both ends. The board edge does not block |
 
-Adding 2 to the rule number (a continuous game) is accepted too: stones the manager marks as belonging to nobody
-(`BOARD` field 3) block lines for both sides. The brain also answers `SWAP2BOARD` for swap2 openings.
+For continuous games, add 2 to the rule number. Neutral stones (`BOARD` field 3) block lines for both sides. The brain also answers `SWAP2BOARD` for swap2 openings.
 
 The win conditions and renju's forbidden points are checked in CI against the
 [Gomocup judge](https://github.com/Gomocup/GomocupJudge) on thousands of random positions.
@@ -81,8 +80,9 @@ or [classic](.github/workflows/classic-wasm.yml) build workflow to prepare a rev
 
 1. [Board](crates/engine/src/board.rs) stores four lines through each intersection.
    A move updates nearby pattern codes and threat counts incrementally.
-2. [Evaluation](crates/engine/src/eval.rs) blends opening and later-game pattern
-   weights fitted to self-play. [Move generation](crates/engine/src/movegen.rs)
+2. [Evaluation](crates/engine/src/eval.rs) combines current and previous pattern scores
+   with forcing threats. The [bundled weights](crates/engine/src/weights.txt) are
+   [converted](scripts/rapfi_weights.py) from Rapfi’s classical freestyle model. [Move generation](crates/engine/src/movegen.rs)
    considers both threats created and threats blocked.
 3. [Search](crates/engine/src/search.rs) uses iterative deepening, principal variation
    search, a shared transposition table and a continuous-four search (VCF). Lazy SMP
@@ -132,6 +132,6 @@ Tengen's pattern vocabulary, evaluation structure and search techniques are mode
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-The website also serves builds of other engines under their own licenses: Rapfi (GPL-3.0) with networks from
-[rapfi-networks](https://github.com/dhbloo/rapfi-networks) (CC0), SlowRenju (GPL-3.0) and Pela (GPL). Each
+The website also serves builds of other engines under their own licenses. Rapfi (GPL-3.0) uses models from
+[rapfi-networks](https://github.com/dhbloo/rapfi-networks) (CC0). SlowRenju uses GPL-3.0 and Pela uses GPL. Each
 folder in `web/public/engines` has a `NOTICE.md` naming the exact source it was built from.
