@@ -18,7 +18,7 @@ use tengen_arena::game::{Searches, Settings, play_game_with_threads};
 use tengen_arena::openings::{Rng, book_order, load_book, opening};
 use tengen_arena::record::{Outcome, write_game};
 use tengen_arena::sprt::{Pentanomial, Sprt};
-use tengen_engine::{Engine, Rule};
+use tengen_engine::{Engine, Pos, Rule};
 
 /// Command-line settings.
 #[derive(Clone, Debug)]
@@ -168,6 +168,13 @@ fn search_summary(name: &str, searches: &Searches, turn_ms: u64) -> String {
     )
 }
 
+fn random_pair_opening(size: usize, rule: Rule, seed: u64, pair: usize, engine: &mut Engine) -> Vec<Pos> {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ pair as u64);
+    // Cached searches from other pairs can change which opening passes the score filter.
+    engine.clear();
+    opening(size, rule, &mut rng, engine)
+}
+
 fn main() {
     let options = match Options::parse() {
         Ok(o) => o,
@@ -233,10 +240,9 @@ fn main() {
                     // Each pair's opening depends only on the seed and its
                     // number, so a run is reproducible at any concurrency.
                     let pair = options.first_pair + index;
-                    let mut rng = Rng(options.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ pair as u64);
                     let opening = &match &book {
                         Some((book, order)) => book[order[pair % order.len()]].clone(),
-                        None => opening(options.size, options.rule, &mut rng, &mut engine),
+                        None => random_pair_opening(options.size, options.rule, options.seed, pair, &mut engine),
                     };
                     // The new engine plays Black in game 1 and White in game 2.
                     let (b1, w1) = (&options.new, &options.base);
@@ -363,4 +369,16 @@ fn main() {
     if !t.errors.is_empty() {
         println!("\n{} game(s) ended by errors, first: {}", t.errors.len(), t.errors[0]);
     }
+}
+
+#[test]
+fn random_pair_is_independent_of_other_pairs() {
+    let seed = 1_797_291_807;
+    let mut reused = Engine::new(16);
+    for pair in 0..14 {
+        random_pair_opening(15, Rule::Freestyle, seed, pair, &mut reused);
+    }
+    let after_others = random_pair_opening(15, Rule::Freestyle, seed, 14, &mut reused);
+    let alone = random_pair_opening(15, Rule::Freestyle, seed, 14, &mut Engine::new(16));
+    assert_eq!(after_others, alone);
 }
