@@ -123,30 +123,22 @@ fn check(board: &mut Board, coverage: &mut Coverage) -> Result<(), String> {
         _ if !our_fives.is_empty() => return Err(format!("a five at {:?} is not taken", our_fives[0])),
         _ => {}
     }
-    match their_fives[..] {
-        [] => {}
-        [five] => {
-            let forbidden = !legal(board, five);
-            return match verdict {
-                Gen::Lost(2) if forbidden => {
-                    coverage.lost_two += 1;
-                    Ok(())
-                }
-                Gen::Moves { forced: true } if !forbidden && list.len() == 1 && list[0].pos == five => {
-                    coverage.block_five += 1;
-                    Ok(())
-                }
-                _ => Err(format!("one five point {five:?}: {verdict:?} {listed:?}")),
-            };
-        }
-        _ => {
-            coverage.lost_two += 1;
-            return if verdict == Gen::Lost(2) {
+    if !their_fives.is_empty() {
+        // In Caro a block can stop several fives or seal a line at its end.
+        let expected = stoppers(board, Pattern4::AFive);
+        return match verdict {
+            Gen::Lost(2) if expected.is_empty() => {
+                coverage.lost_two += 1;
                 Ok(())
-            } else {
-                Err(format!("two fives: {verdict:?}"))
-            };
-        }
+            }
+            Gen::Moves { forced: true } if !expected.is_empty() && listed == expected => {
+                coverage.block_five += 1;
+                Ok(())
+            }
+            _ => Err(format!(
+                "five points {their_fives:?} need {expected:?}, got {verdict:?} {listed:?}"
+            )),
+        };
     }
     if !points(board, them, Pattern4::BFlex4).is_empty() {
         // Exactly our fours and the cells that leave no open-four point.
@@ -201,6 +193,7 @@ fn defences_match_playing_every_cell() {
         (15, Rule::Renju),
         (15, Rule::Caro),
         (12, Rule::Freestyle),
+        (15, Rule::FreestyleCaro),
     ] {
         let mut coverage = Coverage::default();
         for _ in 0..600 {

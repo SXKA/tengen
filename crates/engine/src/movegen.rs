@@ -3,8 +3,8 @@
 //! Before listing moves, the generator checks the threats on the board:
 //!
 //! * the side to move can make five: that move wins;
-//! * the opponent can make five in two places: the game is lost;
-//! * the opponent can make five in one place: it must be blocked;
+//! * the opponent can make five. We must stop every five with one move
+//!   or lose. Under Caro rules one defence can stop two fives.
 //! * the opponent can make an open four next move: only moves that stop it,
 //!   or fours of our own that seize the initiative, are worth searching.
 //!
@@ -109,6 +109,16 @@ pub fn generate(board: &mut Board, moves: &mut Vec<ScoredMove>) -> Gen {
     }
     match board.p4_count(them, Pattern4::AFive) {
         0 => {}
+        _ if board.rule().is_caro() => {
+            for pos in board.caro_five_blocks(them).into_iter().flatten() {
+                moves.push(ScoredMove { pos, score: 0 });
+            }
+            return if moves.is_empty() {
+                Gen::Lost(2)
+            } else {
+                Gen::Moves { forced: true }
+            };
+        }
         1 => {
             let pos = board.five_point(them).expect("counted five point");
             if forbids(board) && board.is_forbidden(pos) {
@@ -250,13 +260,15 @@ fn generate_defences(
         }
     };
     let points = threat_points(board, them, Pattern4::BFlex4);
+    // In Caro, closing a five can matter one cell beyond the run.
+    let reach = if board.rule().is_caro() { 5 } else { 4 };
     for &point in &points {
         mark(point, &mut try_cells);
         for dir in 0..4 {
             if board.pattern(point, them, dir) < Pattern::B4 {
                 continue;
             }
-            for k in (-4..=4).filter(|&k| k != 0) {
+            for k in (-reach..=reach).filter(|&k| k != 0) {
                 if let Some(q) = board.step(point, dir, k)
                     && board.is_empty(q)
                 {
@@ -316,13 +328,15 @@ fn generate_four_three_defences(
         }
     };
     let points = threat_points(board, them, Pattern4::CBlock4Flex3);
+    // In Caro, closing a five can matter one cell beyond the run.
+    let reach = if board.rule().is_caro() { 5 } else { 4 };
     for &point in &points {
         mark(point, &mut try_cells);
         for dir in 0..4 {
             if board.pattern(point, them, dir) < Pattern::B3 {
                 continue;
             }
-            for k in (-4..=4).filter(|&k| k != 0) {
+            for k in (-reach..=reach).filter(|&k| k != 0) {
                 if let Some(q) = board.step(point, dir, k)
                     && board.is_empty(q)
                 {
@@ -344,33 +358,37 @@ fn generate_four_three_defences(
             }
             board.pass();
             board.play(point);
-            let block = (-4..=4)
-                .filter_map(|k| board.step(point, dir, k))
-                .find(|&q| board.is_empty(q) && board.p4(q, them) == Pattern4::AFive);
+            let blocks = if board.rule().is_caro() {
+                board.caro_five_blocks(them)
+            } else {
+                let block = (-4..=4)
+                    .filter_map(|k| board.step(point, dir, k))
+                    .find(|&q| board.is_empty(q) && board.p4(q, them) == Pattern4::AFive);
+                [block, None]
+            };
             board.undo();
             board.undo_pass();
-            let Some(block) = block else {
-                continue;
-            };
-            if board.p4(block, us) >= Pattern4::EBlock4 {
-                moves.clear();
-                return;
-            }
-            for d in 0..4 {
-                for side in [-1isize, 1] {
-                    for k in 1..=4 {
-                        let Some(q) = board.step(block, d, side * k) else {
+            for block in blocks.into_iter().flatten() {
+                if board.p4(block, us) >= Pattern4::EBlock4 {
+                    moves.clear();
+                    return;
+                }
+                for d in 0..4 {
+                    for side in [-1isize, 1] {
+                        for k in 1..=4 {
+                            let Some(q) = board.step(block, d, side * k) else {
+                                break;
+                            };
+                            if board.stone(q) == Some(us) {
+                                continue;
+                            }
+                            if board.is_empty(q) && board.pattern(q, us, d) >= Pattern::B3 {
+                                mark(q, &mut try_cells);
+                                counters.push(q);
+                                continue;
+                            }
                             break;
-                        };
-                        if board.stone(q) == Some(us) {
-                            continue;
                         }
-                        if board.is_empty(q) && board.pattern(q, us, d) >= Pattern::B3 {
-                            mark(q, &mut try_cells);
-                            counters.push(q);
-                            continue;
-                        }
-                        break;
                     }
                 }
             }
@@ -534,6 +552,98 @@ mod tests {
             matches!(kind, Gen::Win(p) if p == Pos::new(2, 7) || p == Pos::new(7, 7)),
             "{kind:?}"
         );
+    }
+
+    #[test]
+    fn caro_defends_two_fives_with_one_stone() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            let mut board = Board::with_rule(15, rule);
+            for (x, y) in [
+                (11, 13),
+                (8, 12),
+                (7, 10),
+                (7, 9),
+                (8, 9),
+                (6, 11),
+                (6, 10),
+                (5, 10),
+                (7, 12),
+                (4, 11),
+                (7, 8),
+                (3, 11),
+                (5, 11),
+                (3, 12),
+                (2, 13),
+                (3, 10),
+                (3, 13),
+                (4, 12),
+                (4, 13),
+                (5, 13),
+                (2, 10),
+                (5, 12),
+                (1, 13),
+                (0, 13),
+            ] {
+                board.play(Pos::new(x, y));
+            }
+            // Black need not lose in four. After one defence and White's
+            // reply the only way to stop both fives is to take (1, 12).
+            let (kind, cells) = generated(&mut board);
+            assert!(matches!(kind, Gen::Moves { .. }));
+            assert!(cells.contains(&Pos::new(1, 8)));
+            board.play(Pos::new(1, 8));
+            board.play(Pos::new(2, 12));
+            assert_eq!(board.p4_count(Color::White, Pattern4::AFive), 2);
+            let block = Pos::new(1, 12);
+            assert_eq!(generated(&mut board), (Gen::Moves { forced: true }, vec![block]));
+            board.play(block);
+            assert!(board.five_point(Color::White).is_none());
+        }
+    }
+
+    #[test]
+    fn caro_an_end_cap_can_be_five_steps_from_the_threat() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            let mut board = Board::with_rule(15, rule);
+            for (x, y) in [(0, 0), (5, 7), (0, 2), (6, 7), (0, 4), (7, 7)] {
+                board.play(Pos::new(x, y));
+            }
+            // White has two open-four points, so limit it to the one
+            // at (8, 7) by closing the left one with a neutral stone.
+            board.place_wall(Pos::new(2, 7));
+            assert_eq!(board.p4(Pos::new(8, 7), Color::White), Pattern4::BFlex4);
+            let (kind, cells) = generated(&mut board);
+            assert_eq!(kind, Gen::Moves { forced: true });
+            assert!(cells.contains(&Pos::new(3, 7)));
+        }
+    }
+
+    #[test]
+    fn caro_counter_at_a_five_endpoint_refutes_a_four_three() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            let mut b = Board::with_rule(15, rule);
+            for (x, y) in [
+                (2, 7),
+                (3, 7),
+                (8, 4),
+                (4, 7),
+                (8, 5),
+                (6, 7),
+                (8, 6),
+                (7, 5),
+                (0, 0),
+                (7, 6),
+            ] {
+                b.play(Pos::new(x, y));
+            }
+            // If White tries (7, 7), (8, 7) seals the row and makes
+            // Black an open four. Other moves need not defend now.
+            assert_eq!(b.p4(Pos::new(7, 7), Color::White), Pattern4::CBlock4Flex3);
+            assert_eq!(b.p4(Pos::new(8, 7), Color::Black), Pattern4::BFlex4);
+            let (kind, cells) = generated(&mut b);
+            assert_eq!(kind, Gen::Moves { forced: false });
+            assert!(cells.contains(&Pos::new(8, 7)));
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ use tengen_engine::eval::{self, Value};
 use tengen_engine::movegen::{self, Gen};
 use tengen_engine::pattern::Pattern4;
 use tengen_engine::search::{self, INFINITE, MATE_BOUND, Params, mate_in, mated_in};
-use tengen_engine::{Color, Engine, Limits, Pos, Rule};
+use tengen_engine::{Engine, Limits, Pos, Rule};
 
 /// Parameters that leave a full-width search: nothing is pruned, reduced or
 /// extended, and quiescence only plays forced blocks. Every selective
@@ -40,22 +40,23 @@ fn leaf(board: &mut Board, ply: usize) -> Value {
         return mate_in(ply + 1);
     }
     let opp_fives = board.p4_count(them, Pattern4::AFive);
-    if opp_fives >= 2 {
-        return mated_in(ply + 2);
-    }
     if board.is_full() {
         return 0;
     }
-    if opp_fives == 1 {
-        let block = board.five_point(them).expect("counted five point");
-        if us == Color::Black && board.is_forbidden(block) {
-            // Under renju Black may not block on a forbidden point.
-            return mated_in(ply + 2);
+    if opp_fives > 0 {
+        let mut blocks = Vec::new();
+        match movegen::generate(board, &mut blocks) {
+            Gen::Lost(2) => return mated_in(ply + 2),
+            Gen::Moves { forced: true } => assert!(!blocks.is_empty()),
+            other => panic!("expected a forced reply, got {other:?}"),
         }
-        board.play(block);
-        let v = -leaf(board, ply + 1);
-        board.undo();
-        return v;
+        let mut best = -INFINITE;
+        for m in blocks {
+            board.play(m.pos);
+            best = best.max(-leaf(board, ply + 1));
+            board.undo();
+        }
+        return best;
     }
     if board.p4_count(us, Pattern4::BFlex4) > 0 && board.p4_count_at_least(them, Pattern4::EBlock4) == 0 {
         return mate_in(ply + 3);
@@ -71,9 +72,6 @@ fn negamax(board: &mut Board, depth: i32, ply: usize) -> Value {
         return mate_in(ply + 1);
     }
     let opp_fives = board.p4_count(them, Pattern4::AFive);
-    if opp_fives >= 2 {
-        return mated_in(ply + 2);
-    }
     if board.is_full() {
         return 0;
     }
@@ -226,7 +224,7 @@ fn full_width_search_matches_negamax() {
     // interior nodes). Some are chosen for a forced win or loss, so mate
     // scores reach the root.
     let mut decided = 0;
-    for rule in [Rule::Freestyle, Rule::Standard, Rule::Renju] {
+    for rule in Rule::ALL {
         for forced in [false, true] {
             let (f, d) = run(&mut engine, &mut rng, (7, rule), 18..34, 1..=4, 10, forced);
             failures.extend(f);
