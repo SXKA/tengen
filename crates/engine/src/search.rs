@@ -667,6 +667,27 @@ fn unique_leader(list: &[ScoredMove]) -> Option<ScoredMove> {
     (!tied).then_some(best)
 }
 
+/// Keep the first four moves and one more score to catch a tie at the
+/// boundary. Never rearrange the input, since a tie needs the original sort.
+fn leading_moves(list: &[ScoredMove]) -> [ScoredMove; 5] {
+    let mut top = [ScoredMove {
+        pos: Pos::NONE,
+        score: i32::MIN,
+    }; 5];
+    for &m in list {
+        if m.score <= top[4].score {
+            continue;
+        }
+        let mut i = 4;
+        while i > 0 && m.score > top[i - 1].score {
+            top[i] = top[i - 1];
+            i -= 1;
+        }
+        top[i] = m;
+    }
+    top
+}
+
 /// Allow just the first move past the limit if it denies an open four
 /// or double four. Leave the last ply's pruning intact.
 fn keep_boundary_block(rule: Rule, depth: i32, move_count: i32, limit: i32, opponent: Pattern4) -> bool {
@@ -1975,6 +1996,7 @@ impl<'a> Worker<'a> {
         let distract_opponent = self.p.distract_opponent;
         let likely_fail_high = !PV && cut_node && !in_threat && static_eval >= beta + self.p.fail_high_margin * depth;
 
+        let mut prefix = None;
         for index in 0..list.len() {
             let move_count = index as i32 + 1;
             // Outside a threat the limit applies to every remaining move.
@@ -1988,9 +2010,19 @@ impl<'a> Worker<'a> {
                 first
             } else {
                 if index == 1 && leader.is_some() {
-                    list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+                    prefix = Some(leading_moves(&list));
                 }
-                list[index]
+                if let Some(top) = &prefix {
+                    if index < 4 && top[index].score > top[index + 1].score {
+                        top[index]
+                    } else {
+                        list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+                        prefix = None;
+                        list[index]
+                    }
+                } else {
+                    list[index]
+                }
             };
             let pos = m.pos;
             let is_attack = self.board.p4(pos, us) >= Pattern4::HFlex3;
@@ -2714,6 +2746,32 @@ mod tests {
             let leader = unique_leader(&list);
             list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
             assert_eq!(leader, (list[0].score > list[1].score).then_some(list[0]));
+        }
+    }
+
+    #[test]
+    fn leading_moves_stop_before_ties_including_at_the_boundary() {
+        for mut code in 0..6usize.pow(6) {
+            let mut list = Vec::new();
+            for x in 0..6 {
+                let score = [i32::MIN, -2, -1, 0, 1, i32::MAX][code % 6];
+                list.push(ScoredMove {
+                    pos: Pos::new(x, 0),
+                    score,
+                });
+                code /= 6;
+            }
+            let top = leading_moves(&list);
+            list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+            for i in 0..5 {
+                assert_eq!(top[i].score, list[i].score);
+            }
+            for i in 0..4 {
+                if top[i].score == top[i + 1].score {
+                    break;
+                }
+                assert_eq!(top[i], list[i]);
+            }
         }
     }
 
