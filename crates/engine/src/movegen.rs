@@ -42,7 +42,7 @@ pub enum Gen {
 /// prevents, from the move-ordering tables of the evaluation weights, plus
 /// the cross-table correction for the two together in `context` (from
 /// [`cross_context`]).
-#[inline]
+#[inline(always)]
 pub fn move_score(board: &Board, pos: Pos, us: Color, values: &CellValues, context: Option<PolicyContext>) -> i32 {
     let them = us.opponent();
     // Taking a cell where Black may not play takes nothing from Black.
