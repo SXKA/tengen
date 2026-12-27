@@ -652,6 +652,21 @@ impl Params {
     }
 }
 
+/// A unique leader can be searched before sorting. Leave the list intact
+/// so a later unstable sort breaks ties exactly as it would have before.
+fn unique_leader(list: &[ScoredMove]) -> Option<ScoredMove> {
+    let mut moves = list.iter().copied();
+    let mut best = moves.next()?;
+    let mut tied = false;
+    for m in moves {
+        if m.score >= best.score {
+            tied = m.score == best.score;
+            best = m;
+        }
+    }
+    (!tied).then_some(best)
+}
+
 /// Allow just the first move past the limit if it denies an open four
 /// or double four. Leave the last ply's pruning intact.
 fn keep_boundary_block(rule: Rule, depth: i32, move_count: i32, limit: i32, opponent: Pattern4) -> bool {
@@ -1913,7 +1928,16 @@ impl<'a> Worker<'a> {
                 }
             }
         }
-        list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+        // On long lists the first move often cuts off or exhausts the
+        // move-count limit. Exclusion still needs the original sorted order.
+        let leader = if list.len() >= 32 && excluded == Pos::NONE {
+            unique_leader(&list)
+        } else {
+            None
+        };
+        if leader.is_none() {
+            list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+        }
         if excluded != Pos::NONE {
             list.retain(|m| m.pos != excluded);
             if list.is_empty() {
@@ -1951,13 +1975,23 @@ impl<'a> Worker<'a> {
         let distract_opponent = self.p.distract_opponent;
         let likely_fail_high = !PV && cut_node && !in_threat && static_eval >= beta + self.p.fail_high_margin * depth;
 
-        for (index, m) in list.iter().enumerate() {
+        for index in 0..list.len() {
             let move_count = index as i32 + 1;
             // Outside a threat the limit applies to every remaining move.
             // In a lost line keep looking until we find a way out.
             if !in_threat && best > -MATE_BOUND && move_count > lmp_limit {
                 break;
             }
+            let m = if index == 0
+                && let Some(first) = leader
+            {
+                first
+            } else {
+                if index == 1 && leader.is_some() {
+                    list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+                }
+                list[index]
+            };
             let pos = m.pos;
             let is_attack = self.board.p4(pos, us) >= Pattern4::HFlex3;
             let defends = self.board.p4(pos, them) >= Pattern4::HFlex3;
@@ -2662,6 +2696,25 @@ mod tests {
         // An ordinary block is no such four.
         let plain = renju_position(&[(7, 5), (7, 6), (13, 0), (13, 1), (2, 2)], &white);
         assert!(!with_worker(plain, |w| w.white_forbidden_four()));
+    }
+
+    #[test]
+    fn only_a_unique_high_score_can_skip_sorting() {
+        assert_eq!(unique_leader(&[]), None);
+        for mut code in 0..3usize.pow(6) {
+            let mut list = Vec::new();
+            for x in 0..6 {
+                let score = [i32::MIN, -1, i32::MAX][code % 3];
+                list.push(ScoredMove {
+                    pos: Pos::new(x, 0),
+                    score,
+                });
+                code /= 3;
+            }
+            let leader = unique_leader(&list);
+            list.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
+            assert_eq!(leader, (list[0].score > list[1].score).then_some(list[0]));
+        }
     }
 
     #[test]
