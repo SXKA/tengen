@@ -37,6 +37,10 @@ impl Rule {
         Rule::Caro,
     ];
 
+    pub(crate) fn is_caro(self) -> bool {
+        matches!(self, Self::Caro | Self::FreestyleCaro)
+    }
+
     /// The rule for a Piskvork `INFO rule` bitmask. Renju takes precedence
     /// over caro, and caro over exactly-five, as in the Gomocup manager.
     pub fn from_piskvork(bits: u32) -> Rule {

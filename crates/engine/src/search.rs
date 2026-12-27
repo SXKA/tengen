@@ -1728,7 +1728,7 @@ impl<'a> Worker<'a> {
             return mate_in(ply + 1);
         }
         let opp_fives = board.p4_count(them, Pattern4::AFive);
-        if opp_fives >= 2 {
+        if opp_fives >= 2 && (!board.rule().is_caro() || board.caro_five_blocks(them) == [None; 2]) {
             return mated_in(ply + 2);
         }
         if board.is_full() {
@@ -2434,7 +2434,10 @@ impl<'a> Worker<'a> {
             return false;
         }
         // Black's four-three must be checked: its three may not open.
-        if block_fours == 0 && !(rapfi && renju && us == Color::Black) {
+        if block_fours == 0
+            && !(rapfi && renju && us == Color::Black)
+            && !(board.rule().is_caro() && board.p4_count(them, Pattern4::BFlex4) > 0)
+        {
             return true;
         }
         let mut cells = [Pos::NONE; 8];
@@ -2450,20 +2453,66 @@ impl<'a> Worker<'a> {
         }
         cells[..n].iter().any(|&pos| {
             self.board.play(pos);
-            let wins = self.board.five_point(us).is_some_and(|block| {
-                let p4 = self.board.p4(block, them);
-                if !(rapfi && renju) {
-                    return p4 < Pattern4::EBlock4;
-                }
-                // Black blocks with a four, or on a cell that only looks
-                // forbidden; and the three must have an open four left.
-                let defended = p4 >= Pattern4::EBlock4
-                    || them == Color::Black && p4 == Pattern4::Forbidden && !self.board.is_forbidden(block);
-                !defended && self.board.p4_count(us, Pattern4::BFlex4) > 0
-            });
+            let wins = if self.board.rule().is_caro() {
+                // A second defence at the end of the five can make
+                // a counter-four even when the gap itself cannot.
+                self.board
+                    .caro_five_blocks(us)
+                    .into_iter()
+                    .flatten()
+                    .all(|block| self.board.p4(block, them) < Pattern4::EBlock4)
+            } else {
+                self.board.five_point(us).is_some_and(|block| {
+                    let p4 = self.board.p4(block, them);
+                    if !(rapfi && renju) {
+                        return p4 < Pattern4::EBlock4;
+                    }
+                    // Black blocks with a four, or on a cell that only looks
+                    // forbidden; and the three must have an open four left.
+                    let defended = p4 >= Pattern4::EBlock4
+                        || them == Color::Black && p4 == Pattern4::Forbidden && !self.board.is_forbidden(block);
+                    !defended && self.board.p4_count(us, Pattern4::BFlex4) > 0
+                })
+            };
             self.board.undo();
             wins
         })
+    }
+
+    #[inline]
+    fn qsearch_block(&mut self, block: Pos, alpha: Value, beta: Value, ply: usize, qply: usize) -> Value {
+        self.q_p4[ply] = self.board.p4(block, self.board.side_to_move());
+        self.shared.tt.prefetch(self.board.hash_after(block));
+        self.board.play(block);
+        let v = -self.qsearch(-beta, -alpha, ply + 1, qply + 1);
+        self.board.undo();
+        v
+    }
+
+    // A Caro four may also be blocked by closing the other end of the line.
+    // Check for a shared defence before applying the usual ply limit.
+    #[inline(never)]
+    fn qsearch_caro_defence(&mut self, mut alpha: Value, beta: Value, ply: usize, qply: usize) -> Value {
+        let blocks = self.board.caro_five_blocks(self.board.side_to_move().opponent());
+        if blocks == [None; 2] {
+            return mated_in(ply + 2);
+        }
+        if ply >= MAX_PLY - 4 {
+            return eval::evaluate(&self.board);
+        }
+        let mut best = -INFINITE;
+        for block in blocks.into_iter().flatten() {
+            let v = self.qsearch_block(block, alpha, beta, ply, qply);
+            if self.stopped() {
+                return 0;
+            }
+            best = best.max(v);
+            alpha = alpha.max(v);
+            if alpha >= beta {
+                break;
+            }
+        }
+        best
     }
 
     fn qsearch(&mut self, mut alpha: Value, beta: Value, ply: usize, qply: usize) -> Value {
@@ -2482,6 +2531,9 @@ impl<'a> Worker<'a> {
             return mate_in(ply + 1);
         }
         let opp_fives = board.p4_count(them, Pattern4::AFive);
+        if opp_fives > 0 && board.rule().is_caro() {
+            return self.qsearch_caro_defence(alpha, beta, ply, qply);
+        }
         if opp_fives >= 2 {
             return mated_in(ply + 2);
         }
@@ -2502,12 +2554,7 @@ impl<'a> Worker<'a> {
             if us == Color::Black && self.board.is_forbidden(block) {
                 return mated_in(ply + 2);
             }
-            self.q_p4[ply] = self.board.p4(block, us);
-            self.shared.tt.prefetch(self.board.hash_after(block));
-            self.board.play(block);
-            let v = -self.qsearch(-beta, -alpha, ply + 1, qply + 1);
-            self.board.undo();
-            return v;
+            return self.qsearch_block(block, alpha, beta, ply, qply);
         }
 
         if self.p.renju_forbidden_four != 0 && us == Color::White && self.white_forbidden_four() {
@@ -2731,6 +2778,60 @@ mod tests {
             next_time: AtomicU64::new(1f64.to_bits()),
         };
         f(&mut Worker::new(&shared, 0, board))
+    }
+
+    #[test]
+    fn caro_sealing_a_five_can_win_in_three() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            // Black can close White's gap with (5, 7) or cap the line
+            // with (8, 7). Only the latter makes an open four in return.
+            // In the second position one block stops two winning points.
+            for (x, end, white) in [(8, 2, [3, 4, 6, 7]), (2, 8, [3, 4, 5, 6])] {
+                let mut b = Board::with_rule(15, rule);
+                for ((bx, by), q) in [(end, 7), (x, 4), (x, 5), (x, 6)].into_iter().zip(white) {
+                    b.play(Pos::new(bx, by));
+                    b.play(Pos::new(q, 7));
+                }
+                let reply = Pos::new(x, 7);
+                with_worker(b.clone(), |w| {
+                    let key = w.board.hash();
+                    assert_eq!(w.qsearch(-INFINITE, INFINITE, 1, 0), mate_in(4));
+                    assert_eq!(w.search::<true>(-INFINITE, INFINITE, PLY, 1, false), mate_in(4));
+                    assert_eq!(w.board.hash(), key);
+                });
+                let result = best(&b, 1);
+                assert_eq!(result.best_move, Some(reply));
+                assert_eq!(result.value, mate_in(3));
+            }
+        }
+    }
+
+    #[test]
+    fn caro_four_three_fails_to_an_end_cap_counter() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            let mut b = Board::with_rule(15, rule);
+            for (x, y) in [
+                (2, 7),
+                (3, 7),
+                (8, 4),
+                (4, 7),
+                (8, 5),
+                (6, 7),
+                (8, 6),
+                (7, 5),
+                (0, 0),
+                (7, 6),
+                (0, 2),
+            ] {
+                b.play(Pos::new(x, y));
+            }
+            // White's (7, 7) is answered by Black's (8, 7), both
+            // closing the row and winning on the column.
+            assert_eq!(b.p4(Pos::new(7, 7), Color::White), Pattern4::CBlock4Flex3);
+            with_worker(b, |w| {
+                assert!(!w.wins_in_five(Color::White, Color::Black));
+            });
+        }
     }
 
     #[test]

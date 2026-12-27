@@ -979,6 +979,51 @@ impl Board {
             .find(|&p| self.is_empty(p) && self.p4(p, color) == Pattern4::AFive)
     }
 
+    /// Replies that prevent all immediate wins by `color` under either
+    /// Caro rule. The first winning line must be stopped by occupying
+    /// its five point or by closing its only open end. Neither a board
+    /// edge nor an overline in freestyle Caro can be closed this way.
+    pub(crate) fn caro_five_blocks(&self, color: Color) -> [Option<Pos>; 2] {
+        debug_assert!(self.rule.is_caro());
+        let Some(five) = self.five_point(color) else {
+            return [None; 2];
+        };
+        let dir = self.five_direction(five, color).expect("winning line");
+        let mut blocks = [Some(five), None];
+        for side in [-1, 1] {
+            let end = (1..=5)
+                .map_while(|k| self.step(five, dir, side * k))
+                .find(|&q| self.stone(q) != Some(color));
+            if let Some(q) = end
+                && self.is_empty(q)
+                && self.p4_if_opponent_at(five, color, q) != Some(Pattern4::AFive)
+            {
+                blocks[1] = Some(q);
+                break;
+            }
+        }
+        if self.p4_count(color, Pattern4::AFive) > 1 {
+            // A new opposing stone cannot create another five point.
+            for p in self.area_cells() {
+                if p == five || !self.is_empty(p) || self.p4(p, color) != Pattern4::AFive {
+                    continue;
+                }
+                for block in &mut blocks {
+                    if let Some(q) = *block
+                        && p != q
+                        && self.p4_if_opponent_at(p, color, q) == Some(Pattern4::AFive)
+                    {
+                        *block = None;
+                    }
+                }
+                if blocks == [None; 2] {
+                    break;
+                }
+            }
+        }
+        blocks
+    }
+
     /// The board center, the usual first move.
     pub fn center(&self) -> Pos {
         Pos::new(self.size / 2, self.size / 2)

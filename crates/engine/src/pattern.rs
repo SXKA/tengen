@@ -54,12 +54,12 @@ pub enum Pattern {
     F3,
     /// Two or more different moves make an open four.
     F3S,
-    /// One move makes five; the opponent can block it (four).
+    /// The opponent can stop every five with one move (blocked four).
     B4,
     /// A four whose block still leaves at least a blocked three on the line,
     /// so the line can make a second four.
     B4S,
-    /// Two different moves make five; cannot be blocked (open four).
+    /// No single reply can prevent a five (open four).
     F4,
     /// Five or more in a row.
     F5,
@@ -685,6 +685,27 @@ fn classify_uncached(semantics: Semantics, line: &[Cell; LARGE_CELLS], memo: &mu
         }
     }
     let pattern = match () {
+        _ if !fives.is_empty() && matches!(semantics, Semantics::Caro | Semantics::FreeCaro) => {
+            // In Caro one stone can take a five point and close the
+            // other five at both ends. A cap can also be stronger than
+            // filling a gap. Use the strongest defence on this line.
+            let after = (start..=end)
+                .filter(|&i| line[i] == Cell::Empty)
+                .map(|i| {
+                    let mut blocked = *line;
+                    blocked[i] = Cell::Stone;
+                    entry_pattern(classify(semantics, &blocked, memo))
+                })
+                .min()
+                .expect("at least one five point");
+            if after >= Pattern::B4 {
+                Pattern::F4
+            } else if after >= Pattern::B3 {
+                Pattern::B4S
+            } else {
+                Pattern::B4
+            }
+        }
         _ if fives.len() >= 2 => {
             // Two five points five cells apart are the ends of one straight
             // four; closer ones are two fours on the line, which renju
@@ -1073,6 +1094,22 @@ mod tests {
         assert_eq!(large(Rule::Renju, false, "oxxx._.xxxo"), (F4, false));
         // A straight four is not two fours.
         assert_eq!(large(Rule::Renju, true, "o..xx_x...o"), (F4, false));
+    }
+
+    #[test]
+    fn caro_four_needs_independent_winning_points() {
+        for rule in [Rule::Caro, Rule::FreestyleCaro] {
+            // At either end we could make five, but after the opponent
+            // takes the far end the near five is closed at both ends.
+            for line in ["o.xxx_.....", "....._xxx.o", "o.xxx_.o..."] {
+                assert_eq!(large(rule, true, line).0, Pattern::B4, "{rule} {line}");
+            }
+            // Capping at the right also prevents a second four that
+            // would survive if the opponent just filled the gap.
+            assert_eq!(large(rule, true, "ox.xx_.....").0, Pattern::B4);
+            assert_eq!(large(rule, true, "|.xxx_.....").0, Pattern::F4);
+        }
+        assert_eq!(large(Rule::Standard, true, "o.xxx_.....").0, Pattern::F4);
     }
 
     #[test]
