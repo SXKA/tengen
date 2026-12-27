@@ -1648,6 +1648,56 @@ impl<'a> Worker<'a> {
         *h = gravity(*h, bonus, self.p.history_max);
     }
 
+    #[inline]
+    fn score_moves(&self, list: &mut [ScoredMove], ply: usize, tt_move: Option<Pos>) {
+        let weights = |p: &Params| (p.killer_bonus, p.counter_bonus, p.attack_history_div, p.history_div);
+        // Dispatch once per list so normal play can divide by constants
+        // and skip the zero killer bonus. Tuning keeps the same formula.
+        let defaults = weights(&Params::default());
+        let active = weights(&self.p);
+        if active == defaults {
+            self.apply_weights(list, ply, tt_move, defaults);
+        } else {
+            self.apply_weights(list, ply, tt_move, active);
+        }
+    }
+
+    #[inline(always)]
+    fn apply_weights(
+        &self,
+        list: &mut [ScoredMove],
+        ply: usize,
+        tt_move: Option<Pos>,
+        (killer, reply, attack_div, quiet_div): (i32, i32, i32, i32),
+    ) {
+        let us = self.board.side_to_move();
+        let them = us.opponent();
+        let killers = self.killers[ply];
+        let counter = self
+            .board
+            .stone_of(them, 0)
+            .map_or((Pos::NONE, Pattern4::None), |last| {
+                self.counters[them as usize][last.index()]
+            });
+        for m in list.iter_mut() {
+            if Some(m.pos) == tt_move {
+                m.score = i32::MAX;
+            } else {
+                if killers.contains(&m.pos) {
+                    m.score += killer;
+                }
+                if m.pos == counter.0 && counter.1 <= self.board.p4(m.pos, us) {
+                    m.score += reply;
+                }
+                if self.board.p4(m.pos, us) >= Pattern4::HFlex3 {
+                    m.score += self.attack_history[us as usize][m.pos.index()] / attack_div.max(1);
+                } else {
+                    m.score += self.history[us as usize][m.pos.index()] / quiet_div.max(1);
+                }
+            }
+        }
+    }
+
     /// `fdepth` is the depth left in hundredths of a ply, so that reductions
     /// and extensions can be fractional as in Rapfi; decisions within the
     /// node use whole plies (rounded down, at least one).
@@ -1925,30 +1975,7 @@ impl<'a> Worker<'a> {
             self.lists[ply] = list;
             return mated_in(ply + 1);
         }
-        let killers = self.killers[ply];
-        let counter = self
-            .board
-            .stone_of(them, 0)
-            .map_or((Pos::NONE, Pattern4::None), |last| {
-                self.counters[them as usize][last.index()]
-            });
-        for m in list.iter_mut() {
-            if Some(m.pos) == tt_move {
-                m.score = i32::MAX;
-            } else {
-                if killers.contains(&m.pos) {
-                    m.score += self.p.killer_bonus;
-                }
-                if m.pos == counter.0 && counter.1 <= self.board.p4(m.pos, us) {
-                    m.score += self.p.counter_bonus;
-                }
-                if self.board.p4(m.pos, us) >= Pattern4::HFlex3 {
-                    m.score += self.attack_history[us as usize][m.pos.index()] / self.p.attack_history_div.max(1);
-                } else {
-                    m.score += self.history[us as usize][m.pos.index()] / self.p.history_div.max(1);
-                }
-            }
-        }
+        self.score_moves(&mut list, ply, tt_move);
         // On long lists the first move often cuts off or exhausts the
         // move-count limit. Exclusion still needs the original sorted order.
         let leader = if list.len() >= 32 && excluded == Pos::NONE {
@@ -2825,6 +2852,33 @@ mod tests {
             let p = over_rule(RULE_OVERRIDES[rule.index()], "").unwrap();
             assert_eq!(p.nmp_depth, 99, "{rule:?}");
         }
+    }
+
+    #[test]
+    fn move_scores_respect_tuned_weights_and_signed_history() {
+        let board = board_with(&[(6, 7), (3, 2), (7, 7), (2, 2)]);
+        with_worker(board, |w| {
+            let us = w.board.side_to_move() as usize;
+            let quiet = Pos::new(5, 5);
+            let attack = Pos::new(8, 7);
+            let tt = Pos::new(5, 7);
+            w.killers[0] = [quiet, tt];
+            w.counters[w.board.side_to_move().opponent() as usize][Pos::new(2, 2).index()] = (attack, Pattern4::None);
+            w.history[us][quiet.index()] = -783;
+            w.attack_history[us][attack.index()] = 419;
+            let scores = |w: &Worker| {
+                let mut list = [quiet, attack, tt].map(|pos| ScoredMove { pos, score: 10 });
+                w.score_moves(&mut list, 0, Some(tt));
+                list.map(|m| m.score)
+            };
+            assert_eq!(scores(w), [8, 49, i32::MAX]);
+            w.p.killer_bonus = 12;
+            assert_eq!(scores(w), [20, 49, i32::MAX]);
+            w.p.counter_bonus = -2;
+            w.p.history_div = 0;
+            w.p.attack_history_div = -1;
+            assert_eq!(scores(w), [-761, 427, i32::MAX]);
+        });
     }
 
     #[test]
