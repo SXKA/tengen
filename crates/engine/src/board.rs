@@ -766,8 +766,8 @@ impl Board {
     /// [`Board::p4`] is not [`Pattern4::Forbidden`].
     ///
     /// A double three is real only if both threes can become straight fours
-    /// by moves that are not forbidden themselves, which is checked by
-    /// trying the moves (the board is restored before returning).
+    /// by legal moves that do not also make five. Try each extension
+    /// recursively and restore the board before returning.
     pub fn is_forbidden(&mut self, pos: Pos) -> bool {
         if !self.renju || !self.is_empty(pos) {
             return false;
@@ -801,8 +801,9 @@ impl Board {
     }
 
     /// With a black stone on `pos`, whether Black can make a straight four
-    /// through it along `dir` with a move that is not forbidden. Such a move
-    /// is next to the black stones joined to `pos`, on either side.
+    /// through it along `dir` without also making five (RIF rule 3) or
+    /// playing a forbidden move. The extension is next to the connected
+    /// black stones on either side of `pos`.
     fn straight_four_follows(&mut self, pos: Pos, dir: usize) -> bool {
         for side in [-1isize, 1] {
             for k in 1..=4 {
@@ -810,7 +811,10 @@ impl Board {
                 match self.cells[slot(q)].stone {
                     BLACK => continue,
                     EMPTY => {
-                        if self.pattern(q, Color::Black, dir) == Pattern::F4 && !self.is_forbidden(q) {
+                        if self.pattern(q, Color::Black, dir) == Pattern::F4
+                            && self.p4(q, Color::Black) != Pattern4::AFive
+                            && !self.is_forbidden(q)
+                        {
                             return true;
                         }
                         break;
@@ -1971,6 +1975,67 @@ pub(crate) mod tests {
         assert!(!fake.is_forbidden(Pos::new(7, 7)), "{fake}");
         assert_eq!(fake.hash(), before);
         assert_consistent(&fake);
+    }
+
+    #[test]
+    fn three_extension_must_not_also_make_five() {
+        // I8 would be the only way to extend the broken three at H8
+        // horizontally, but I8 also completes five vertically.
+        let black = [(6, 7), (9, 7), (7, 6), (7, 9), (8, 5), (8, 6), (8, 8), (8, 9)];
+        let mut board = position(Rule::Renju, &black, &[]);
+        let center = Pos::new(7, 7);
+        assert_eq!(board.p4(center, Color::Black), Pattern4::Forbidden);
+        assert!(!board.is_forbidden(center));
+        assert_consistent(&board);
+    }
+
+    #[test]
+    fn three_extension_can_use_the_other_end() {
+        // I8 still makes five, but now E8 also extends the horizontal three.
+        let black = [(5, 7), (6, 7), (7, 6), (7, 9), (8, 5), (8, 6), (8, 8), (8, 9)];
+        let mut board = position(Rule::Renju, &black, &[]);
+        assert!(board.is_forbidden(Pos::new(7, 7)));
+        assert_consistent(&board);
+    }
+
+    #[test]
+    fn three_extension_checks_nested_threes_recursively() {
+        // After H8, extending to I8 is legal. The apparent three on the
+        // I-file would require I9, which also makes five from E5 to I9.
+        // Both threes at H8 therefore count, even when blocking White.
+        let black = [
+            (4, 4),
+            (5, 4),
+            (5, 5),
+            (6, 6),
+            (6, 7),
+            (7, 4),
+            (7, 6),
+            (8, 6),
+            (8, 9),
+            (9, 7),
+            (2, 12),
+        ];
+        let white = [
+            (3, 11),
+            (4, 10),
+            (5, 9),
+            (6, 8),
+            (0, 0),
+            (14, 0),
+            (0, 14),
+            (14, 14),
+            (2, 0),
+            (11, 0),
+        ];
+        let mut board = position(Rule::Renju, &black, &white);
+        board.play(Pos::new(0, 3));
+        let center = Pos::new(7, 7);
+        let before = board.hash();
+        assert_eq!(board.p4(center, Color::White), Pattern4::AFive);
+        assert!(board.is_forbidden(center));
+        assert_eq!(board.hash(), before);
+        assert_consistent(&board);
     }
 
     #[test]
