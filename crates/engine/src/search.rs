@@ -2434,7 +2434,10 @@ impl<'a> Worker<'a> {
         // A forced block can itself make two fours. Those moves are
         // counted only as BFlex4, even when there is no single four.
         let counter_fours = board.p4_count_at_least(them, Pattern4::EBlock4);
-        if board.p4_count(us, Pattern4::FFlex3x2) > 0 && counter_fours == 0 {
+        // A single legal Black counter can be counted only as Forbidden.
+        // Look for it only when the shortcut could otherwise apply.
+        let unopposed = || counter_fours == 0 && !(renju && them == Color::Black && board.has_ambiguous_four());
+        if board.p4_count(us, Pattern4::FFlex3x2) > 0 && unopposed() {
             return true;
         }
         let four_threes = board.p4_count(us, Pattern4::CBlock4Flex3) as usize;
@@ -2442,7 +2445,7 @@ impl<'a> Worker<'a> {
             return false;
         }
         // Black's four-three must be checked: its three may not open.
-        if counter_fours == 0 && !(rapfi && renju && us == Color::Black) {
+        if unopposed() && !(rapfi && renju && us == Color::Black) {
             return true;
         }
         let mut cells = [Pos::NONE; 8];
@@ -2469,14 +2472,14 @@ impl<'a> Worker<'a> {
             } else {
                 self.board.five_point(us).is_some_and(|block| {
                     let p4 = self.board.p4(block, them);
-                    if !(rapfi && renju) {
+                    if !renju {
                         return p4 < Pattern4::EBlock4;
                     }
                     // Black blocks with a four, or on a cell that only looks
                     // forbidden; and the three must have an open four left.
                     let defended = p4 >= Pattern4::EBlock4
                         || them == Color::Black && p4 == Pattern4::Forbidden && !self.board.is_forbidden(block);
-                    !defended && self.board.p4_count(us, Pattern4::BFlex4) > 0
+                    !defended && (!rapfi || self.board.p4_count(us, Pattern4::BFlex4) > 0)
                 })
             };
             self.board.undo();
@@ -2753,6 +2756,110 @@ mod tests {
         let last = black[black.len() - 1];
         board.play(Pos::new(last.0, last.1));
         board
+    }
+
+    // H8 would make a straight four and two apparent open threes. Its
+    // rising diagonal can only open at E5, itself a double three unless
+    // White occupies C5. G8 and L8 are overlines until H8 is played.
+    fn renju_counter(c5: bool, h12: bool) -> Board {
+        let black = [
+            (8, 7),
+            (7, 12),
+            (9, 7),
+            (3, 4),
+            (6, 5),
+            (11, 4),
+            (6, 12),
+            (11, 8),
+            (4, 2),
+            (5, 9),
+            (10, 7),
+            (6, 9),
+            (11, 9),
+            (6, 4),
+            (11, 5),
+            (6, 6),
+            (6, 8),
+            (11, 6),
+            (5, 5),
+            (4, 1),
+        ];
+        let white = [
+            (4, 14),
+            if c5 { (2, 4) } else { (0, 8) },
+            (0, 14),
+            (7, 9),
+            (5, 1),
+            (8, 14),
+            (3, 1),
+            (7, 8),
+            (6, 10),
+            (6, 1),
+            (9, 9),
+            (6, 3),
+            (12, 7),
+            (11, 3),
+            (8, 0),
+            (2, 1),
+            if h12 { (7, 11) } else { (14, 12) },
+            (5, 10),
+            (12, 0),
+        ];
+        renju_position(&black, &white)
+    }
+
+    #[test]
+    fn renju_hidden_four_refutes_both_five_ply_shortcuts() {
+        let (h8, h11) = (Pos::new(7, 7), Pos::new(7, 10));
+        for (h12, kind) in [(true, Pattern4::CBlock4Flex3), (false, Pattern4::FFlex3x2)] {
+            let mut b = renju_counter(false, h12);
+            assert_eq!(b.p4(h11, Color::White), kind);
+            assert_eq!(b.p4(h8, Color::Black), Pattern4::Forbidden);
+            assert!(!b.is_forbidden(h8));
+            with_worker(b.clone(), |w| {
+                assert!(!w.wins_in_five(Color::White, Color::Black));
+                assert_eq!(w.board.hash(), b.hash());
+            });
+
+            // Even before White's turn, do not report that Black's
+            // forced E2 loses within the next six plies.
+            b.undo();
+            let result = best(&b, 12);
+            assert_eq!(result.best_move, Some(Pos::new(4, 1)));
+            assert!(result.value > mated_in(6), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn renju_hidden_four_answers_a_double_three() {
+        let mut b = renju_counter(false, false);
+        b.play(Pos::new(7, 10));
+        let h8 = Pos::new(7, 7);
+        let mut moves = Vec::new();
+        assert!(matches!(
+            movegen::generate(&mut b, &mut moves),
+            Gen::Moves { forced: true }
+        ));
+        assert_eq!(moves.iter().filter(|m| m.pos == h8).count(), 1);
+        b.play(h8);
+        for x in [6, 11] {
+            assert_eq!(b.p4(Pos::new(x, 7), Color::Black), Pattern4::AFive);
+        }
+    }
+
+    #[test]
+    fn renju_hidden_four_is_generated_only_when_legal() {
+        let h8 = Pos::new(7, 7);
+        for c5 in [false, true] {
+            let mut b = renju_counter(c5, true);
+            b.play(Pos::new(7, 10));
+            assert_eq!(b.is_forbidden(h8), c5);
+            let mut moves = Vec::new();
+            let key = b.hash();
+            movegen::generate_fours(&mut b, &mut moves);
+            assert_eq!(moves.iter().filter(|m| m.pos == h8).count(), usize::from(!c5));
+            assert_eq!(b.hash(), key);
+        }
     }
 
     #[test]

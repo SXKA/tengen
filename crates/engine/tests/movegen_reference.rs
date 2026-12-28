@@ -111,7 +111,7 @@ fn check(board: &mut Board, coverage: &mut Coverage) -> Result<(), String> {
     }
     let our_fives = points(board, us, Pattern4::AFive);
     let their_fives = points(board, them, Pattern4::AFive);
-    let our_fours: BTreeSet<Pos> = points(board, us, Pattern4::EBlock4).into_iter().collect();
+    let mut our_fours: BTreeSet<Pos> = points(board, us, Pattern4::EBlock4).into_iter().collect();
     match verdict {
         Gen::Win(p) => {
             coverage.win += 1;
@@ -139,6 +139,19 @@ fn check(board: &mut Board, coverage: &mut Coverage) -> Result<(), String> {
                 "five points {their_fives:?} need {expected:?}, got {verdict:?} {listed:?}"
             )),
         };
+    }
+    // A legal move marked as a tentative double three can still
+    // make a four. Play it and look for the resulting five points.
+    if board.rule() == Rule::Renju && us == Color::Black {
+        for pos in empties(board) {
+            if board.p4(pos, us) == Pattern4::Forbidden && legal(board, pos) {
+                board.play(pos);
+                if !points(board, us, Pattern4::AFive).is_empty() {
+                    our_fours.insert(pos);
+                }
+                board.undo();
+            }
+        }
     }
     if !points(board, them, Pattern4::BFlex4).is_empty() {
         // Exactly our fours and the cells that leave no open-four point.

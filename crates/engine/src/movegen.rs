@@ -209,6 +209,7 @@ fn stops_all(board: &Board, points: &[Pos], them: Color, pos: Pos, threat: Patte
 /// before deduplicating it against the direct defences.
 #[inline]
 fn counter_fours(board: &Board, us: Color) -> impl Iterator<Item = Pos> + '_ {
+    let forbid = forbids(board);
     let limit = if board.rule() == Rule::Freestyle {
         board.p4_count_at_least(us, Pattern4::EBlock4) as usize
     } else {
@@ -216,7 +217,7 @@ fn counter_fours(board: &Board, us: Color) -> impl Iterator<Item = Pos> + '_ {
     };
     board
         .candidates()
-        .filter(move |&pos| board.p4(pos, us) >= Pattern4::EBlock4)
+        .filter(move |&pos| board.p4(pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(pos))
         .take(limit)
 }
 
@@ -284,13 +285,12 @@ fn generate_defences(
 
     let forbid = forbids(board);
     for &pos in &try_cells {
-        let four = board.p4(pos, us) >= Pattern4::EBlock4;
-        let score = move_score(board, pos, us, values, context);
-        if four {
-            moves.push(ScoredMove { pos, score });
+        if forbid && board.is_forbidden(pos) {
             continue;
         }
-        if forbid && board.is_forbidden(pos) {
+        let score = move_score(board, pos, us, values, context);
+        if board.p4(pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(pos) {
+            moves.push(ScoredMove { pos, score });
             continue;
         }
         // Our stone only takes from the opponent: it stops the open four if
@@ -400,15 +400,11 @@ fn generate_four_three_defences(
 
     let forbid = forbids(board);
     for &pos in &try_cells {
-        let score = move_score(board, pos, us, values, context);
-        if board.p4(pos, us) >= Pattern4::EBlock4 {
-            moves.push(ScoredMove { pos, score });
-            continue;
-        }
         if forbid && board.is_forbidden(pos) {
             continue;
         }
-        if counters.contains(&pos) {
+        let score = move_score(board, pos, us, values, context);
+        if board.p4(pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(pos) || counters.contains(&pos) {
             moves.push(ScoredMove { pos, score });
             continue;
         }
@@ -424,7 +420,10 @@ fn generate_four_three_defences(
         }
     }
     // Only our fours and no defence: the caller searches every move.
-    if moves.iter().all(|m| board.p4(m.pos, us) >= Pattern4::EBlock4) {
+    if moves
+        .iter()
+        .all(|m| board.p4(m.pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(m.pos))
+    {
         moves.clear();
     }
 }
@@ -487,15 +486,13 @@ pub fn generate_fours(board: &mut Board, moves: &mut Vec<ScoredMove>) {
         if p4 >= Pattern4::EBlock4 {
             let score = four_score(board, pos, us, p4, context);
             moves.push(ScoredMove { pos, score });
-        } else if forbid && p4 == Pattern4::Forbidden {
+        } else if forbid && board.ambiguous_four(pos) {
             // Checked below, once the board is free to borrow.
             let plain = tables.pattern4(board.pcode(pos, us));
-            if plain >= Pattern4::EBlock4 && plain < Pattern4::BFlex4 {
-                moves.push(ScoredMove {
-                    pos,
-                    score: -((plain as i32) * 10_000 + move_score(board, pos, us, values, context)),
-                });
-            }
+            moves.push(ScoredMove {
+                pos,
+                score: -four_score(board, pos, us, plain, context),
+            });
         }
     }
     if forbid {
