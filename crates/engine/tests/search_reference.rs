@@ -209,9 +209,37 @@ fn run(
     (failures, decided)
 }
 
+/// A stone near a border has different continuations on a larger board.
+/// An exact score from one board cannot be reused on the other.
+fn check_size_change() {
+    for rule in Rule::ALL {
+        let mut large = Board::with_rule(20, rule);
+        let mut small = Board::with_rule(15, rule);
+        let stone = Pos::new(13, 0);
+        large.play(stone);
+        small.play(stone);
+
+        let mut engine = Engine::new(1);
+        let limits = Limits::depth(2);
+        engine.search(&large, &limits, |_| {});
+        let resized = engine.search(&small, &limits, |_| {});
+        engine.clear();
+        let fresh = engine.search(&small, &limits, |_| {});
+        if search::params_for(rule).border_candidates != 0 {
+            small.expand_border_candidates();
+        }
+        assert_eq!(fresh.value, negamax(&mut small, 2, 0));
+        assert_eq!(resized.value, fresh.value, "{rule}");
+        assert_eq!(resized.best_move, fresh.best_move, "{rule}");
+        assert_eq!(resized.pv, fresh.pv, "{rule}");
+        assert_eq!(resized.nodes, fresh.nodes, "{rule}");
+    }
+}
+
 #[test]
 fn full_width_search_matches_negamax() {
     search::set_params(Params::parse(NO_SELECTIVITY).unwrap()).unwrap();
+    check_size_change();
     // A fixed seed keeps CI deterministic; set TENGEN_SEED to fuzz more.
     let seed = std::env::var("TENGEN_SEED").map_or(2026, |s| s.parse().expect("TENGEN_SEED is a number"));
     let mut rng = Lcg(seed);
