@@ -1394,28 +1394,42 @@ impl Board {
 
         // Only the patterns along the line through `pos` change.
         match self.large {
-            None => self.update_lines::<false, JOURNAL>(pos, tables, values),
-            Some(_) => self.update_lines::<true, JOURNAL>(pos, tables, values),
+            None => self.update_lines::<JOURNAL>(pos, tables, values, None),
+            Some(lines) => self.update_large_lines::<JOURNAL>(pos, tables, values, lines),
         }
     }
 
-    /// Update the empty cells within reach of `pos` along its four lines;
-    /// `LARGE` for the 11-cell tables.
-    #[inline]
-    fn update_lines<const LARGE: bool, const JOURNAL: bool>(
+    // Keep the 11-cell loop separate from the freestyle path in play().
+    #[inline(never)]
+    fn update_large_lines<const JOURNAL: bool>(
         &mut self,
         pos: Pos,
         tables: &Tables,
         values: &eval::CellValues,
+        lines: [&'static LineTable; 2],
+    ) {
+        self.update_lines::<JOURNAL>(pos, tables, values, Some(lines));
+    }
+
+    /// Update the empty cells within reach of `pos` along its four lines.
+    /// Both callers supply a known table variant for the whole update.
+    #[inline(always)]
+    fn update_lines<const JOURNAL: bool>(
+        &mut self,
+        pos: Pos,
+        tables: &Tables,
+        values: &eval::CellValues,
+        large: Option<[&'static LineTable; 2]>,
     ) {
         for (dir, delta) in DELTA.into_iter().enumerate() {
             let (line, at) = self.line_of(pos, dir);
             let black = self.lines[0][dir][line];
             let white = self.lines[1][dir][line];
-            let block = self.edges[dir][line] | self.walls[dir][line];
+            let edge = self.edges[dir][line];
+            let block = edge | self.walls[dir][line];
             // Bit PAD is pos. Walk only empty neighbours on this line,
             // excluding pos even when a stone is being removed.
-            let reach = if LARGE { 5 } else { 4 };
+            let reach = if large.is_some() { 5 } else { 4 };
             let window = ((1u32 << (2 * reach + 1)) - 1) << (PAD - reach);
             let mask = window & !(1 << PAD);
             let mut empty = mask & !((black | white | block) >> at);
@@ -1424,8 +1438,16 @@ impl Board {
                 empty &= empty - 1;
                 let offset = bit as isize - PAD as isize;
                 let next = Pos((pos.index() as isize + offset * delta) as u16);
-                if LARGE {
-                    self.update_direction::<JOURNAL>(next, dir, tables, values);
+                if let Some([b, w]) = large {
+                    // Each step along DELTA advances the coordinate on this
+                    // line by one. Edges count in both planes, walls only
+                    // in the blocked plane, just as in entries().
+                    let shift = at + bit - PAD;
+                    let new = [
+                        b.entry((black | edge) >> shift, (white | block) >> shift),
+                        w.entry((white | edge) >> shift, (black | block) >> shift),
+                    ];
+                    self.update_direction::<JOURNAL>(next, dir, tables, values, new);
                 } else {
                     // An on-board neighbour is at least PAD bits from
                     // the start. Its freestyle window has radius four.
@@ -1442,7 +1464,9 @@ impl Board {
 
     /// [`Board::update_direction`] for the freestyle table, which has no
     /// flags and no forbidden moves.
-    #[inline]
+    // Keep this leaf inside the hot loop, even when the compiler unrolls
+    // the four directions after splitting off the 11-cell update.
+    #[inline(always)]
     fn update_direction_small<const JOURNAL: bool>(
         &mut self,
         pos: Pos,
@@ -1488,8 +1512,8 @@ impl Board {
         dir: usize,
         tables: &Tables,
         values: &eval::CellValues,
+        new: [u8; 2],
     ) {
-        let new = self.entries(pos, dir, tables);
         if JOURNAL {
             let old = &self.cells[slot(pos)];
             let same = |c: usize| {
