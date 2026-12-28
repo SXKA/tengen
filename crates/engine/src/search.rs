@@ -2431,11 +2431,10 @@ impl<'a> Worker<'a> {
         if renju && us == Color::Black && !rapfi {
             return false;
         }
-        let block_fours = board.p4_count(them, Pattern4::CBlock4Flex3)
-            + board.p4_count(them, Pattern4::DBlock4Plus)
-            + board.p4_count(them, Pattern4::EBlock4);
-        if board.p4_count(us, Pattern4::FFlex3x2) > 0 && block_fours == 0 && board.p4_count(them, Pattern4::BFlex4) == 0
-        {
+        // A forced block can itself make two fours. Those moves are
+        // counted only as BFlex4, even when there is no single four.
+        let counter_fours = board.p4_count_at_least(them, Pattern4::EBlock4);
+        if board.p4_count(us, Pattern4::FFlex3x2) > 0 && counter_fours == 0 {
             return true;
         }
         let four_threes = board.p4_count(us, Pattern4::CBlock4Flex3) as usize;
@@ -2443,10 +2442,7 @@ impl<'a> Worker<'a> {
             return false;
         }
         // Black's four-three must be checked: its three may not open.
-        if block_fours == 0
-            && !(rapfi && renju && us == Color::Black)
-            && !(board.rule().is_caro() && board.p4_count(them, Pattern4::BFlex4) > 0)
-        {
+        if counter_fours == 0 && !(rapfi && renju && us == Color::Black) {
             return true;
         }
         let mut cells = [Pos::NONE; 8];
@@ -3443,6 +3439,141 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         // White four (3..=6, 0) blocked at (2, 0); Black must take (7, 0).
         let board = board_with(&[(2, 0), (3, 0), (7, 7), (4, 0), (9, 9), (5, 0), (11, 11), (6, 0)]);
         assert_eq!(best(&board, 4).best_move, Some(Pos::new(7, 0)));
+    }
+
+    #[test]
+    fn four_three_counter_at_a_corner_reverses_the_win() {
+        for rule in [Rule::Freestyle, Rule::Standard] {
+            // Three white stones on each side of a square, with all four
+            // corners empty. Black's only four-three is at (9, 9).
+            let mut board = Board::with_rule(15, rule);
+            for (black, white) in [
+                ((1, 4), (0, 0)),
+                ((2, 4), (5, 6)),
+                ((3, 4), (5, 7)),
+                ((4, 5), (5, 8)),
+                ((4, 9), (6, 5)),
+                ((5, 4), (6, 9)),
+                ((5, 10), (7, 5)),
+                ((6, 6), (7, 9)),
+                ((6, 12), (8, 5)),
+                ((7, 7), (8, 9)),
+                ((7, 11), (9, 6)),
+                ((8, 8), (9, 7)),
+                ((9, 4), (9, 8)),
+                ((9, 10), (10, 10)),
+                ((10, 5), (14, 0)),
+            ] {
+                board.play(Pos::new(black.0, black.1));
+                board.play(Pos::new(white.0, white.1));
+            }
+            board.play(Pos::new(10, 9));
+
+            // White must block at (4, 4). Whichever corner Black takes,
+            // White can take the opposite one and win on either side.
+            let result = best(&board, 8);
+            assert_eq!(result.best_move, Some(Pos::new(4, 4)));
+            assert_eq!(result.value, mate_in(5), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn four_three_counter_can_be_a_legal_renju_open_four() {
+        let board = renju_position(
+            &[
+                (8, 7),
+                (6, 4),
+                (11, 6),
+                (10, 7),
+                (6, 9),
+                (11, 9),
+                (6, 6),
+                (9, 7),
+                (11, 8),
+                (6, 8),
+                (11, 4),
+                (11, 5),
+                (6, 5),
+                (7, 12),
+            ],
+            &[
+                (5, 10),
+                (7, 8),
+                (6, 3),
+                (14, 0),
+                (8, 13),
+                (12, 7),
+                (6, 11),
+                (0, 7),
+                (9, 14),
+                (11, 3),
+                (7, 9),
+                (7, 11),
+                (4, 10),
+            ],
+        );
+        // The ends (6, 7) and (11, 7) are overlines now. Blocking White's
+        // (7, 10) at (7, 7) turns both into legal exact fives for Black.
+        assert_eq!(board.p4(Pos::new(7, 10), Color::White), Pattern4::CBlock4Flex3);
+        assert_eq!(board.p4(Pos::new(7, 7), Color::Black), Pattern4::BFlex4);
+        with_worker(board, |w| {
+            assert!(!w.wins_in_five(Color::White, Color::Black));
+        });
+    }
+
+    #[test]
+    fn four_three_counter_avoids_a_losing_attack() {
+        // A search line from a freestyle game. Black can win starting at
+        // (5, 9) or (6, 5), but after (6, 4) White wins with (6, 5).
+        let mut board = board_with(&[
+            (0, 5),
+            (0, 7),
+            (1, 0),
+            (1, 4),
+            (3, 4),
+            (3, 7),
+            (4, 3),
+            (4, 7),
+            (2, 7),
+            (2, 5),
+            (3, 6),
+            (4, 5),
+            (5, 5),
+            (5, 4),
+            (3, 3),
+            (4, 4),
+            (4, 8),
+            (3, 5),
+            (5, 7),
+            (3, 9),
+            (5, 3),
+            (6, 3),
+            (6, 8),
+            (3, 11),
+            (6, 6),
+            (3, 8),
+            (3, 10),
+            (7, 2),
+            (8, 1),
+            (8, 6),
+            (6, 7),
+            (6, 9),
+            (5, 8),
+            (4, 9),
+            (8, 8),
+            (7, 8),
+            (8, 4),
+            (7, 5),
+        ]);
+        let losing = Pos::new(6, 4);
+        let result = best(&board, 12);
+        assert_ne!(result.best_move, Some(losing));
+        assert!(result.value >= MATE_BOUND, "{result:?}");
+
+        board.play(losing);
+        let reply = best(&board, 12);
+        assert_eq!(reply.best_move, Some(Pos::new(6, 5)));
+        assert!(reply.value >= MATE_BOUND, "{reply:?}");
     }
 
     #[test]
