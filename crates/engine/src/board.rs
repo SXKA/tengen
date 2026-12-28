@@ -228,6 +228,15 @@ struct Cell {
     flags: [u8; 2],
 }
 
+impl Cell {
+    fn black_fours(&self) -> usize {
+        (0..4)
+            .map(|dir| self.pattern[0].get(dir))
+            .filter(|&p| p.is_block4() || p == Pattern::F4)
+            .count()
+    }
+}
+
 const EMPTY_CELL: Cell = Cell {
     stone: EMPTY,
     pcode: [0; 2],
@@ -742,6 +751,19 @@ impl Board {
         (0..4).find(|&dir| self.pattern(pos, color, dir) == Pattern::F5)
     }
 
+    /// A single four can be hidden by a tentative double three. Only
+    /// Black in Renju can have this flag. Check legality before playing.
+    pub(crate) fn ambiguous_four(&self, pos: Pos) -> bool {
+        let cell = &self.cells[slot(pos)];
+        cell.p4[Color::Black.index()] == Pattern4::Forbidden && cell.flags[0] == 0 && cell.black_fours() == 1
+    }
+
+    /// Whether either three is fake may change when White attacks.
+    #[cold]
+    pub(crate) fn has_ambiguous_four(&self) -> bool {
+        self.p4_count(Color::Black, Pattern4::Forbidden) > 0 && self.candidates().any(|p| self.ambiguous_four(p))
+    }
+
     /// Under renju, whether Black has empty cells left but may play on none
     /// of them: it must play a forbidden one, and loses.
     pub fn black_out_of_moves(&mut self) -> bool {
@@ -779,11 +801,7 @@ impl Board {
         if cell.flags[0] != 0 {
             return true;
         }
-        let fours = (0..4)
-            .map(|dir| cell.pattern[0].get(dir))
-            .filter(|&p| p.is_block4() || p == Pattern::F4)
-            .count();
-        if fours >= 2 {
+        if cell.black_fours() >= 2 {
             return true;
         }
         self.set_stone(pos, BLACK);
