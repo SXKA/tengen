@@ -703,6 +703,17 @@ fn keep_boundary_block(rule: Rule, depth: i32, move_count: i32, limit: i32, oppo
     rule == Rule::Freestyle && depth >= 2 && move_count == limit + 1 && opponent == Pattern4::BFlex4
 }
 
+/// Keep the extra depth already used to confirm a late move in freestyle.
+/// A shorter confirmation must not shorten the full-window search.
+#[inline]
+fn pv_research_depth(rule: Rule, nominal: i32, confirmed: i32) -> i32 {
+    if rule == Rule::Freestyle {
+        nominal.max(confirmed)
+    } else {
+        nominal
+    }
+}
+
 /// Defines [`Params`]: each field with its documentation and default.
 macro_rules! params {
     ($($(#[$doc:meta])* $name:ident = $default:expr,)*) => {
@@ -2221,6 +2232,7 @@ impl<'a> Worker<'a> {
                 };
             } else {
                 let mut r = 0;
+                let mut pv_depth = new_fdepth;
                 if depth >= self.p.lmr_depth && !four {
                     let (d, m) = (depth.min(63) as usize, (move_count as usize).min(63));
                     let killer = self.p.lmr_killer_cut != 0
@@ -2265,10 +2277,13 @@ impl<'a> Worker<'a> {
                         .lmr_research(v - alpha, v - best, r, new_fdepth, ply < self.extension_limit());
                     if full > new_fdepth - r {
                         v = -self.search::<false>(-alpha - 1, -alpha, full, ply + 1, !cut_node);
+                        if PV && excluded == Pos::NONE {
+                            pv_depth = pv_research_depth(self.board.rule(), new_fdepth, full);
+                        }
                     }
                 }
                 if PV && v > alpha && v < beta {
-                    v = -self.search::<true>(-beta, -alpha, new_fdepth, ply + 1, false);
+                    v = -self.search::<true>(-beta, -alpha, pv_depth, ply + 1, false);
                 }
             }
             self.board.undo();
@@ -3394,6 +3409,20 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         assert_eq!(shallow.lmp_limit(3, false, false), p.lmp_limit(3, false, false));
         let floor = Params::parse("lmp_base=5,lmp_power=138,lmp_shallow_depth=2,lmp_shallow_less=10").unwrap();
         assert_eq!(floor.lmp_limit(2, false, false), 1);
+    }
+
+    #[test]
+    fn only_freestyle_carries_extra_confirmation_depth_into_the_pv() {
+        let nominal = 5 * PLY + PLY / 2;
+        for rule in Rule::ALL {
+            for extra in [-PLY, 0, PLY, 2 * PLY] {
+                let expected = match (rule, extra) {
+                    (Rule::Freestyle, d) if d > 0 => nominal + d,
+                    _ => nominal,
+                };
+                assert_eq!(pv_research_depth(rule, nominal, nominal + extra), expected);
+            }
+        }
     }
 
     #[test]
