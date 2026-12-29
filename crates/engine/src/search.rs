@@ -578,6 +578,18 @@ struct LateMove {
 }
 
 impl Params {
+    /// Quiet history can penalize a cell that has since become a threat.
+    /// For an unforced freestyle attack, keep that penalty only when
+    /// attacks on the same cell also have a negative history.
+    fn lmr_stat(&self, rule: Rule, free_attack: bool, quiet: i32, attack: i32) -> i32 {
+        let quiet = if rule == Rule::Freestyle && free_attack && attack >= 0 {
+            quiet.max(0)
+        } else {
+            quiet
+        };
+        quiet * self.lmr_quiet_weight / 1024 + attack * self.lmr_attack_weight / 1024
+    }
+
     /// The late move reduction of `m`, in hundredths of a ply: never so
     /// much that less than one ply is left.
     fn lmr(&self, m: &LateMove) -> i32 {
@@ -2249,8 +2261,12 @@ impl<'a> Worker<'a> {
                         killer,
                         tt_pv,
                         improving,
-                        stat: self.history[us as usize][pos.index()] * self.p.lmr_quiet_weight / 1024
-                            + self.attack_history[us as usize][pos.index()] * self.p.lmr_attack_weight / 1024,
+                        stat: self.p.lmr_stat(
+                            self.board.rule(),
+                            is_attack && !in_threat && !forced && excluded == Pos::NONE,
+                            self.history[us as usize][pos.index()],
+                            self.attack_history[us as usize][pos.index()],
+                        ),
                         threat: forced || is_attack,
                         continuous,
                         dual_threat: is_attack && defends && !in_threat && self.board.rule() == Rule::Freestyle,
@@ -3205,6 +3221,29 @@ lmr_continuous=16,lmr_history=1000,lmr_stat_bias=0,useless_far_opponent=32,usele
             new_fdepth: 1000 * PLY,
             ..LateMove::default()
         }
+    }
+
+    #[test]
+    fn an_unforced_freestyle_attack_checks_its_own_history_before_taking_a_quiet_penalty() {
+        let p = lmr_params("lmr_quiet_weight=1024,lmr_attack_weight=0");
+        let reduction = |rule, free_attack, quiet, attack| {
+            p.lmr(&LateMove {
+                stat: p.lmr_stat(rule, free_attack, quiet, attack),
+                ..late_move()
+            })
+        };
+        let normal = reduction(Rule::Freestyle, true, 0, 0);
+        for rule in Rule::ALL {
+            let extra = if rule == Rule::Freestyle { 0 } else { PLY };
+            assert_eq!(reduction(rule, true, -1000, 0), normal + extra);
+            assert_eq!(reduction(rule, true, -1000, 1), normal + extra);
+            assert_eq!(reduction(rule, true, -1000, -1), normal + PLY);
+            assert_eq!(reduction(rule, false, -1000, 1), normal + PLY);
+            assert_eq!(reduction(rule, true, 1000, 1), normal - PLY);
+        }
+        let tuned = lmr_params("lmr_quiet_weight=512,lmr_attack_weight=256");
+        assert_eq!(tuned.lmr_stat(Rule::Freestyle, true, -2000, 400), 100);
+        assert_eq!(tuned.lmr_stat(Rule::Freestyle, true, -2000, -400), -1100);
     }
 
     #[test]
