@@ -26,7 +26,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Check parallel SPRT decisions
         run: python3 -B scripts/test_sprt_batches.py
@@ -52,6 +52,12 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Bench signature
         run: cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1 | tee bench-linux.txt
+      - name: Check the Linux profile-guided build
+        run: |
+          python3 -B scripts/test_build_pgo.py
+          python3 -B scripts/build_pgo.py
+          test "$(target/pgo/pbrain-tengen --version)" = "$(target/release/pbrain-tengen --version)"
+          target/pgo/pbrain-tengen bench 9 | head -1 | diff -u bench-linux.txt -
       # A change meant to keep play identical must keep this number.
       - name: Bench against the base branch
         if: github.event_name == 'pull_request'
