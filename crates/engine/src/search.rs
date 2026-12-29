@@ -2613,7 +2613,9 @@ impl<'a> Worker<'a> {
             self.p.qsearch_forbidden_fours != 0 && us == Color::White && self.board.rule() == Rule::Renju;
         let last = self.board.stone_of(us, 0);
         let (square, line) = (self.p.qsearch_near_square, self.p.qsearch_near_line);
-        let local = self.board.rule() == Rule::Freestyle
+        // Renju can require a hidden legal four for Black or a distant
+        // unblockable four for White. Keep the full generator for both.
+        let local = self.board.rule() != Rule::Renju
             && (square, line) == (2, 4)
             && last.is_some_and(|p| movegen::try_local_fours(&self.board, p, &mut list));
         if !local {
@@ -3724,13 +3726,19 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
 
     #[test]
     fn local_vcf_matches_filtering_the_full_move_list() {
+        for rule in [Rule::Freestyle, Rule::Standard, Rule::Caro, Rule::FreestyleCaro] {
+            check_local_vcf(rule);
+        }
+    }
+
+    fn check_local_vcf(rule: Rule) {
         use crate::board::CandidateRange;
         let mut full = Vec::new();
         let mut local = Vec::new();
         let mut saw_unique = false;
         for size in [15, 20] {
             for range in CandidateRange::ALL {
-                let mut board = Board::with_candidates(size, Rule::Freestyle, range);
+                let mut board = Board::with_candidates(size, rule, range);
                 let hi = size - 1;
                 for (x, y) in [
                     (1, 0),
@@ -3770,7 +3778,10 @@ futility_base=120,futility_margin=90,futility_score_cap=400,futility_score_div=4
         }
         assert!(saw_unique);
         // The two ends of a symmetric open three score equally.
-        let board = board_with(&[(6, 7), (7, 0), (8, 7), (7, 1), (7, 7), (7, 2)]);
+        let mut board = Board::with_rule(15, rule);
+        for (x, y) in [(6, 7), (7, 0), (8, 7), (7, 1), (7, 7), (7, 2)] {
+            board.play(Pos::new(x, y));
+        }
         assert!(!movegen::try_local_fours(&board, Pos::new(7, 7), &mut local));
     }
 

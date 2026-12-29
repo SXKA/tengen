@@ -434,11 +434,11 @@ fn four_score(board: &Board, pos: Pos, us: Color, p4: Pattern4, context: Option<
     (p4 as i32) * 10_000 + move_score(board, pos, us, board.values(), context)
 }
 
-/// Freestyle VCF with the default reach. Intersect candidate rows with
+/// VCF with the default reach outside Renju. Intersect candidate rows with
 /// the attacker's 5x5 square and the eight rays out to distance four.
 /// Return false on ties so the caller can reproduce the full unstable sort.
 pub(crate) fn try_local_fours(board: &Board, last: Pos, moves: &mut Vec<ScoredMove>) -> bool {
-    debug_assert_eq!(board.rule(), Rule::Freestyle);
+    debug_assert_ne!(board.rule(), Rule::Renju);
     moves.clear();
     let us = board.side_to_move();
     if board.p4_count_at_least(us, Pattern4::EBlock4) == 0 {
