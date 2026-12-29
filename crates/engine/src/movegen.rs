@@ -481,29 +481,25 @@ pub fn generate_fours(board: &mut Board, moves: &mut Vec<ScoredMove>) {
     let values = board.values();
     let context = cross_context(board, values);
     let tables = Tables::get();
+    let mut check_fouls = false;
     for pos in board.candidates() {
         let p4 = board.p4(pos, us);
         if p4 >= Pattern4::EBlock4 {
             let score = four_score(board, pos, us, p4, context);
             moves.push(ScoredMove { pos, score });
         } else if forbid && board.ambiguous_four(pos) {
-            // Checked below, once the board is free to borrow.
+            // Check legality once the candidate iterator releases the board.
+            // Even a legal four may score zero or less with custom weights.
+            check_fouls = true;
             let plain = tables.pattern4(board.pcode(pos, us));
             moves.push(ScoredMove {
                 pos,
-                score: -four_score(board, pos, us, plain, context),
+                score: four_score(board, pos, us, plain, context),
             });
         }
     }
-    if forbid {
-        // Candidates were marked with negative scores.
-        moves.retain_mut(|m| {
-            if m.score >= 0 {
-                return true;
-            }
-            m.score = -m.score;
-            !board.is_forbidden(m.pos)
-        });
+    if check_fouls {
+        moves.retain(|m| board.p4(m.pos, us) != Pattern4::Forbidden || !board.is_forbidden(m.pos));
     }
     moves.sort_unstable_by_key(|m| std::cmp::Reverse(m.score));
 }
