@@ -2434,20 +2434,25 @@ impl<'a> Worker<'a> {
         // A forced block can itself make two fours. Those moves are
         // counted only as BFlex4, even when there is no single four.
         let counter_fours = board.p4_count_at_least(them, Pattern4::EBlock4);
-        // A single legal Black counter can be counted only as Forbidden.
-        // Look for it only when the shortcut could otherwise apply.
-        let unopposed = || counter_fours == 0 && !(renju && them == Color::Black && board.has_ambiguous_four());
-        if board.p4_count(us, Pattern4::FFlex3x2) > 0 && unopposed() {
+        // White can occupy one of a black double four's winning points.
+        // The other four then becomes a legal reply at a previously
+        // forbidden point. Check the position after the attack in that case.
+        let check_black = renju && them == Color::Black && board.p4_count(them, Pattern4::Forbidden) != 0;
+        let four_threes = board.p4_count(us, Pattern4::CBlock4Flex3) as usize;
+        if counter_fours == 0
+            && board.p4_count(us, Pattern4::FFlex3x2) > 0
+            && (!check_black || self.unopposed_white_double_three())
+        {
             return true;
         }
-        let four_threes = board.p4_count(us, Pattern4::CBlock4Flex3) as usize;
         if four_threes == 0 {
             return false;
         }
         // Black's four-three must be checked: its three may not open.
-        if unopposed() && !(rapfi && renju && us == Color::Black) {
+        if counter_fours == 0 && !check_black && !(rapfi && renju && us == Color::Black) {
             return true;
         }
+        let board = &self.board;
         let mut cells = [Pos::NONE; 8];
         let mut n = 0;
         for pos in board.candidates() {
@@ -2484,6 +2489,25 @@ impl<'a> Worker<'a> {
             };
             self.board.undo();
             wins
+        })
+    }
+
+    #[cold]
+    fn unopposed_white_double_three(&mut self) -> bool {
+        if self.board.has_ambiguous_four() {
+            return false;
+        }
+        let attacks: Vec<_> = self
+            .board
+            .candidates()
+            .filter(|&p| self.board.p4(p, Color::White) == Pattern4::FFlex3x2)
+            .collect();
+        attacks.into_iter().any(|p| {
+            self.board.play(p);
+            let clear =
+                self.board.p4_count_at_least(Color::Black, Pattern4::EBlock4) == 0 && !self.board.has_ambiguous_four();
+            self.board.undo();
+            clear
         })
     }
 
@@ -2808,6 +2832,67 @@ mod tests {
             (12, 0),
         ];
         renju_position(&black, &white)
+    }
+
+    // Black has a single forced block. White's next attack fills one of
+    // the two possible fives at a black double-four point. Black can now
+    // play there legally and threaten five, refuting the short mate.
+    fn check_revealed_four(moves: &str, forced: Pos, attack: Pos, reply: Pos, kind: Pattern4) {
+        let mut b = Board::with_rule(15, Rule::Renju);
+        for stone in moves.split_whitespace() {
+            let (x, y) = stone.split_once(',').unwrap();
+            let p = Pos::new(x.parse().unwrap(), y.parse().unwrap());
+            assert!(b.is_legal(p));
+            b.play(p);
+        }
+        assert_eq!(b.five_point(Color::White), Some(forced));
+        let result = best(&b, 12);
+        assert_eq!(result.best_move, Some(forced));
+        assert!(b.is_legal(forced));
+        b.play(forced);
+        assert_eq!(b.p4(attack, Color::White), kind);
+        assert_eq!(b.p4_count_at_least(Color::Black, Pattern4::EBlock4), 0);
+        assert!(b.is_forbidden(reply));
+        let key = b.hash();
+        b.play(attack);
+        assert!(b.is_legal(reply));
+        assert!(b.p4(reply, Color::Black) >= Pattern4::EBlock4);
+        b.play(reply);
+        assert!(b.five_point(Color::Black).is_some());
+        b.undo();
+        b.undo();
+        assert!(result.value > mated_in(6), "{result:?}");
+        with_worker(b, |w| {
+            assert!(!w.wins_in_five(Color::White, Color::Black));
+            assert_eq!(w.board.hash(), key);
+        });
+    }
+
+    #[test]
+    fn renju_four_three_can_release_a_black_counter_four() {
+        check_revealed_four(
+            "7,8 12,11 13,3 12,9 7,5 9,1 13,1 12,4 8,5 8,9 12,0 6,14 14,1 6,13 10,3 3,0 12,6 1,4 11,0 \
+             5,11 9,8 4,1 8,6 2,2 10,9 0,0 6,9 14,4 8,2 12,1 10,1 6,5 9,4 6,7 14,2 14,5 5,10 13,7 10,7 \
+             8,4 9,3 8,12 9,5 11,4 10,2 4,11 13,4 12,3 14,0 12,5 11,10 13,5",
+            Pos::new(12, 2),
+            Pos::new(10, 5),
+            Pos::new(11, 5),
+            Pattern4::CBlock4Flex3,
+        );
+    }
+
+    #[test]
+    fn renju_double_three_can_release_a_black_counter_four() {
+        check_revealed_four(
+            "0,7 4,2 1,7 14,13 1,1 4,7 6,6 14,1 2,0 0,3 8,5 7,10 3,1 2,5 3,3 6,0 3,7 6,7 2,8 3,10 0,9 \
+             7,1 5,7 4,4 1,8 7,6 0,8 0,10 2,3 6,2 3,2 4,9 3,6 7,5 1,2 2,2 7,4 3,5 5,10 1,14 5,2 13,0 \
+             4,8 9,6 6,5 6,10 5,1 0,12 0,0 14,0 0,1 14,14 4,0 2,13 2,9 12,1 1,9 13,14 5,8 0,4 2,6 2,12 \
+             4,10 7,2 1,4 1,10 2,1 7,0",
+            Pos::new(5, 3),
+            Pos::new(4, 5),
+            Pos::new(3, 4),
+            Pattern4::FFlex3x2,
+        );
     }
 
     #[test]
