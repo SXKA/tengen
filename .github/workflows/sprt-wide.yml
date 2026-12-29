@@ -78,6 +78,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
+          components: llvm-tools-preview
       - name: Plan the first batch
         id: plan
         env:
@@ -96,11 +97,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build both versions
         run: |
-          cargo build --release --manifest-path new/Cargo.toml -p tengen-piskvork -p tengen-arena
-          cargo build --release --manifest-path base/Cargo.toml -p tengen-piskvork
-          cp new/target/release/pbrain-tengen dist/new
+          cargo build --release --manifest-path new/Cargo.toml -p tengen-arena
           cp new/target/release/tengen-arena dist/arena
-          cp base/target/release/pbrain-tengen dist/base
+          # Use each revision's own release build, including pre-PGO baselines.
+          for side in new base; do
+            if [ -f "$side/scripts/build_pgo.py" ]; then
+              python3 -B "$side/scripts/build_pgo.py"
+              cp "$side/target/pgo/pbrain-tengen" "dist/$side"
+            else
+              cargo build --release --manifest-path "$side/Cargo.toml" -p tengen-piskvork
+              cp "$side/target/release/pbrain-tengen" "dist/$side"
+            fi
+          done
+          sha256sum dist/new dist/base
           rule=$(jq -r .rule dist/options.json)
           book="new/crates/arena/openings/$rule-15.txt"
           [ "$(jq -r .book dist/options.json)" = gomocup ] && book="new/crates/arena/openings/gomocup/$rule-15.txt"

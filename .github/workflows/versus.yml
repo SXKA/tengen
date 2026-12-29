@@ -157,7 +157,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-      - run: cargo build --release -p tengen-piskvork -p tengen-arena
+      - run: cargo build --release -p tengen-arena
+      - name: Build the Linux engine
+        if: inputs.players == 'tengen'
+        run: |
+          rustup component add llvm-tools-preview
+          python3 -B scripts/build_pgo.py
       # Results depend on the machine: record it with them. With as many
       # games as logical CPUs, two engines may share a physical core.
       - name: Machine
@@ -178,7 +183,7 @@ jobs:
           || (inputs.players == 'rapfi-candidates' && matrix.evaluation == 'classical')
         run: |
           chmod +x rapfi/*/pbrain-rapfi
-          new=target/release/pbrain-tengen
+          new=target/pgo/pbrain-tengen
           [ -n "${{ inputs.tengen_candidates }}" ] && new="$new --candidates ${{ inputs.tengen_candidates }}"
           [ -n "${{ inputs.tengen_args }}" ] && new="$new ${{ inputs.tengen_args }}"
           base=rapfi/${{ matrix.evaluation }}/pbrain-rapfi

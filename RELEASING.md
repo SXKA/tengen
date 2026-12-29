@@ -3,6 +3,12 @@
 A release ships the native `pbrain-tengen` executable for Linux x64, Windows x64,
 Intel Macs and Apple silicon. The website deploys separately.
 
+The Linux x64 package and the Tengen side of Versus use the profile-guided
+build described in the [README](README.md). Parallel SPRT builds each checkout
+with its own script, falling back to Cargo for revisions that predate the
+script. Profile generation and verification must succeed before packaging
+or playing. Other native targets use the ordinary Cargo release profile.
+
 ## Prepare the release pull request
 
 1. Choose a stable `MAJOR.MINOR.PATCH` version. Use a patch for fixes, a minor

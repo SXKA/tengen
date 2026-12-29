@@ -50,6 +50,15 @@ cargo test --workspace --release
 
 協定檢查會印出 `OK` 和引擎資訊。Windows 的執行檔位於 `target\release\pbrain-tengen.exe`。
 
+要在 x86-64 GNU/Linux 上建置 Linux x64 發行版，請使用 Rust 1.97.0 和 Python 3.11 以上版本。以下指令會產生 `target/pgo/pbrain-tengen`，保留一般 Cargo 建置的執行檔。
+
+```sh
+rustup component add llvm-tools-preview
+python3 -B scripts/build_pgo.py
+```
+
+這個腳本使用 LLVM 的執行剖析導引最佳化（PGO）。每種規則都從空盤開始自弈，最多走 32 手，記錄程式各分支執行次數。腳本會檢查最佳化版本能否重現固定深度的搜尋結果。編譯器不讀取開局庫或比賽棋譜，每次建置都會重新收集執行資料並在完成後清除。
+
 ### 瀏覽器
 
 需要 Node.js 22 和 rustup。建置腳本會安裝指定的 Rust 工具鏈、Wasm 編譯目標和

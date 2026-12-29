@@ -53,6 +53,21 @@ cargo test --workspace --release
 The protocol check prints `OK` and the engine identity. On Windows use
 `target\release\pbrain-tengen.exe`.
 
+For the Linux x64 release build, use Rust 1.97.0 on a GNU/Linux x86-64 host
+with Python 3.11 or newer. The following commands produce
+`target/pgo/pbrain-tengen` without replacing the ordinary Cargo build.
+
+```sh
+rustup component add llvm-tools-preview
+python3 -B scripts/build_pgo.py
+```
+
+The script uses LLVM profile-guided optimization (PGO). It collects execution
+counts from up to 32 moves of self-play from an empty board under each rule,
+then checks that the optimized binary reproduces the fixed-depth searches.
+The compiler gets no opening book or match data. Each build generates its
+own profile and discards it after use.
+
 ### Browser
 
 Use Node.js 22 and rustup. The build script installs the pinned Rust toolchain,

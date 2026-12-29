@@ -5,6 +5,7 @@ This log covers Tengen's native engine and the tools used to test it. The
 
 ## Unreleased
 
+- Linux x64 release builds use LLVM profile-guided optimization with fixed-depth self-play across all five rules.
 - The engine uses rule-specific pattern tables and updates only affected lines after a move.
 - Freestyle search now stops scanning once it has found all opposing threats or all available counter-fours.
 - The Piskvork adapter reserves 32 MiB of the requested memory budget for work outside the transposition table.

@@ -80,13 +80,22 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
       - run: cargo test --release --locked --target "$TARGET" -p tengen-engine -p tengen-piskvork
-      - run: cargo build --release --locked --target "$TARGET" -p tengen-piskvork
+      - name: Build the native engine
+        run: |
+          if [ "$TARGET" = x86_64-unknown-linux-gnu ] && [ -f scripts/build_pgo.py ]; then
+            rustup component add llvm-tools-preview
+            python3 -B scripts/build_pgo.py
+            echo "BRAIN_DIR=target/pgo" >> "$GITHUB_ENV"
+          else
+            cargo build --release --locked --target "$TARGET" -p tengen-piskvork
+            echo "BRAIN_DIR=target/$TARGET/release" >> "$GITHUB_ENV"
+          fi
       - name: Check the binary and package it
         run: |
           name="tengen-$TAG-$TARGET"
           exe="pbrain-tengen${{ matrix.exe }}"
           mkdir "$name"
-          cp "target/$TARGET/release/$exe" LICENSE README.md README.zh-TW.md CHANGELOG.md RELEASING.md "$name/"
+          cp "$BRAIN_DIR/$exe" LICENSE README.md README.zh-TW.md CHANGELOG.md RELEASING.md "$name/"
           test "$("$name/$exe" --version | tr -d '\r')" = "tengen ${TAG#v}"
           printf 'ABOUT\nEND\n' | "$name/$exe" | grep -F "version=\"${TAG#v}\""
           "$name/$exe" bench 9 | tr -d '\r' | grep -E '^nodes [1-9][0-9]*$' > "bench-$TARGET.txt"
