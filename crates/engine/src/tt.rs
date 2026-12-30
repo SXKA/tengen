@@ -1,8 +1,8 @@
 //! Lock-free transposition table shared by all search threads.
 //!
-//! Each entry is two 64-bit atomics: the packed data, and the position key
-//! XORed with that data. A torn write (key from one store, data from another)
-//! fails the key check on probe, so threads never need a lock.
+//! Each entry is two 64-bit atomics: the packed data, and a position tag
+//! XORed with that data. This lets probes reject inconsistent reads
+//! without locking, though a mixed pair can still match by chance.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
@@ -166,6 +166,8 @@ impl TranspositionTable {
     /// A table using about `megabytes` of memory.
     pub fn new(megabytes: usize) -> TranspositionTable {
         let count = (megabytes.max(1) << 20) / std::mem::size_of::<Bucket>();
+        // The top bit of each key selects the lower or upper half.
+        assert!(count > 0 && count.is_multiple_of(2));
         let p = crate::search::params();
         TranspositionTable {
             buckets: Buckets::new(count),
@@ -206,12 +208,19 @@ impl TranspositionTable {
         &self.buckets[index]
     }
 
+    /// The bucket already distinguishes keys with different top bits.
+    /// Keep all 63 remaining bits and reserve zero for an empty slot.
+    #[inline]
+    fn tag(key: u64) -> u64 {
+        (key << 1) | 1
+    }
+
     /// Start loading the bucket of `key` into the cache, ahead of a probe.
     #[inline]
     pub fn prefetch(&self, key: u64) {
         #[cfg(target_arch = "x86_64")]
         {
-            let bucket: *const Bucket = self.bucket(key | 1);
+            let bucket: *const Bucket = self.bucket(key);
             // SAFETY: a prefetch is only a hint and never faults; the pointer
             // is to a live bucket anyway.
             unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(bucket.cast()) };
@@ -223,10 +232,10 @@ impl TranspositionTable {
     /// Look up a position.
     #[inline]
     pub fn probe(&self, key: u64) -> Option<TtEntry> {
-        let key = key | 1; // zero marks an empty slot
+        let tag = Self::tag(key);
         for slot in &self.bucket(key).slots {
             let data = slot.data.load(Relaxed);
-            if slot.check.load(Relaxed) ^ data == key {
+            if slot.check.load(Relaxed) ^ data == tag {
                 return Some(TtEntry::unpack(data));
             }
         }
@@ -237,7 +246,7 @@ impl TranspositionTable {
     /// unless the new one is exact; otherwise evicts the shallowest, oldest
     /// entry of the bucket.
     pub fn store(&self, key: u64, mut entry: TtEntry) {
-        let key = key | 1;
+        let tag = Self::tag(key);
         let generation = self.generation();
         let bucket = self.bucket(key);
         let mut victim = &bucket.slots[0];
@@ -245,7 +254,7 @@ impl TranspositionTable {
         for slot in &bucket.slots {
             let data = slot.data.load(Relaxed);
             let check = slot.check.load(Relaxed);
-            if check ^ data == key {
+            if check ^ data == tag {
                 let old = TtEntry::unpack(data);
                 if entry.best_move.is_none() {
                     entry.best_move = old.best_move;
@@ -272,7 +281,7 @@ impl TranspositionTable {
         }
         let data = entry.pack(generation);
         victim.data.store(data, Relaxed);
-        victim.check.store(key ^ data, Relaxed);
+        victim.check.store(tag ^ data, Relaxed);
     }
 
     /// Permille of sampled slots written during the current search.
@@ -294,6 +303,37 @@ impl TranspositionTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_distinguishes_keys_differing_in_one_bit() {
+        for mb in [1, 3] {
+            let tt = TranspositionTable::new(mb);
+            for key in [0, 42, u64::MAX - 1] {
+                tt.clear();
+                let adjacent = key ^ 1;
+                let opposite = key ^ (1 << 63);
+                let first = TtEntry {
+                    best_move: Some(Pos::new(1, 2)),
+                    value: 17,
+                    eval: 2,
+                    depth: 5,
+                    bound: Bound::Exact,
+                    is_pv: false,
+                };
+                let second = TtEntry { value: 31, ..first };
+                let third = TtEntry { value: -9, ..first };
+                assert_eq!(tt.probe(key), None);
+                tt.store(key, first);
+                assert_eq!(tt.probe(adjacent), None);
+                assert_eq!(tt.probe(opposite), None);
+                tt.store(adjacent, second);
+                tt.store(opposite, third);
+                assert_eq!(tt.probe(key), Some(first));
+                assert_eq!(tt.probe(adjacent), Some(second));
+                assert_eq!(tt.probe(opposite), Some(third));
+            }
+        }
+    }
 
     #[test]
     fn entries_round_trip() {
