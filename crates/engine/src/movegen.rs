@@ -431,6 +431,8 @@ fn generate_four_three_defences(
         .all(|m| board.p4(m.pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(m.pos))
     {
         moves.clear();
+    } else if board.rule() == Rule::Renju && us == Color::White && board.p4_count(them, Pattern4::Forbidden) != 0 {
+        add_renju_forks(board, moves, values, context);
     } else if board.rule() == Rule::Standard && board.p4_count(us, Pattern4::FFlex3x2) != 0 {
         // A double three can leave the four-three intact yet win when
         // blocking its four creates two winning points of our own.
@@ -447,6 +449,81 @@ fn generate_four_three_defences(
             }
         }
     }
+}
+
+/// A white three can win without stopping Black's four-three. A listed
+/// defence may also be the point where White can make a straight four
+/// and Black cannot legally block. Try the other threes on that line.
+#[cold]
+fn add_renju_forks(
+    board: &mut Board,
+    moves: &mut Vec<ScoredMove>,
+    values: &CellValues,
+    context: Option<PolicyContext>,
+) {
+    use Color::{Black, White};
+
+    for i in 0..moves.len() {
+        let pivot = moves[i].pos;
+        if board.p4(pivot, Black) != Pattern4::Forbidden || board.p4(pivot, White) < Pattern4::HFlex3 {
+            continue;
+        }
+        for dir in 0..4 {
+            if !board.pattern(pivot, White, dir).is_flex3() {
+                continue;
+            }
+            for k in -4..=4 {
+                let Some(pos) = board.step(pivot, dir, k) else { continue };
+                if !board.is_empty(pos)
+                    || !board.pattern(pos, White, dir).is_flex3()
+                    || board.p4(pos, White) >= Pattern4::EBlock4
+                    || moves.iter().any(|m| m.pos == pos)
+                {
+                    continue;
+                }
+                board.play(pos);
+                let wins = board.pattern(pivot, White, dir) == Pattern::F4
+                    && board.is_forbidden(pivot)
+                    && renju_fork_wins(board, pivot, dir);
+                board.undo();
+                if wins {
+                    let score = move_score(board, pos, White, values, context);
+                    moves.push(ScoredMove { pos, score });
+                }
+            }
+        }
+    }
+}
+
+/// Check every legal reply. Black could take an end of the straight
+/// four or force a block elsewhere. Recheck fouls after the exchange.
+fn renju_fork_wins(board: &mut Board, pivot: Pos, dir: usize) -> bool {
+    use Color::{Black, White};
+
+    let n = board.size();
+    (0..n * n).all(|i| {
+        let reply = Pos::new(i % n, i / n);
+        if !board.is_legal(reply) {
+            return true;
+        }
+        board.play(reply);
+        let wins = (-4..=4).any(|k| {
+            let Some(pos) = board.step(pivot, dir, k) else {
+                return false;
+            };
+            if !board.is_empty(pos) || board.p4(pos, White) < Pattern4::EBlock4 {
+                return false;
+            }
+            board.play(pos);
+            let wins = board.p4_count(Black, Pattern4::AFive) == 0
+                && (board.p4_count(White, Pattern4::AFive) > 1
+                    || board.p4(pivot, White) == Pattern4::AFive && board.is_forbidden(pivot));
+            board.undo();
+            wins
+        });
+        board.undo();
+        wins
+    })
 }
 
 /// Prove a win after the fork or a forced block. In standard play only
@@ -584,6 +661,55 @@ mod tests {
         let mut cells: Vec<Pos> = moves.iter().map(|m| m.pos).collect();
         cells.sort();
         (kind, cells)
+    }
+
+    fn renju_fork() -> Board {
+        let mut board = Board::with_rule(15, Rule::Renju);
+        for (x, y) in [
+            (5, 11),
+            (5, 9),
+            (4, 10),
+            (5, 12),
+            (4, 12),
+            (7, 13),
+            (7, 12),
+            (4, 13),
+            (5, 13),
+            (1, 10),
+            (2, 11),
+            (6, 13),
+            (6, 11),
+            (3, 7),
+            (4, 8),
+        ] {
+            let pos = Pos::new(x, y);
+            assert!(board.is_legal(pos));
+            board.play(pos);
+        }
+        board
+    }
+
+    #[test]
+    fn renju_keeps_the_winning_three() {
+        let mut board = renju_fork();
+        let before = (board.hash(), board.ply());
+        let (kind, moves) = generated(&mut board);
+        assert_eq!(kind, Gen::Moves { forced: true });
+        assert_eq!((board.hash(), board.ply()), before);
+        assert!(moves.contains(&Pos::new(4, 11)));
+        assert!(moves.contains(&Pos::new(3, 10)));
+    }
+
+    #[test]
+    fn renju_counter_four_refutes_the_fork() {
+        let mut board = renju_fork();
+        board.play(Pos::new(0, 0));
+        board.play(Pos::new(9, 11));
+        // The same pivot is forbidden, but Black has a counter-four at (8, 11).
+        let (kind, moves) = generated(&mut board);
+        assert_eq!(kind, Gen::Moves { forced: true });
+        assert!(moves.contains(&Pos::new(4, 11)));
+        assert!(!moves.contains(&Pos::new(3, 10)));
     }
 
     #[test]
