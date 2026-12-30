@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
-use crate::board::{Board, CELLS, Color, Pos};
+use crate::board::{Board, CELLS, CandidateRange, Color, Pos};
 use crate::eval::{self, Value};
 use crate::movegen::{self, Gen, ScoredMove};
 use crate::pattern::Pattern4;
@@ -274,7 +274,7 @@ pub struct Engine {
     /// and that move's value, carried to the next move of the game.
     time_reduction: f64,
     last_value: Option<Value>,
-    last_size: Option<usize>,
+    last_geometry: Option<(usize, CandidateRange)>,
 }
 
 impl Engine {
@@ -287,7 +287,7 @@ impl Engine {
             stop: Arc::new(AtomicBool::new(false)),
             time_reduction: 1.0,
             last_value: None,
-            last_size: None,
+            last_geometry: None,
         }
     }
 
@@ -325,7 +325,7 @@ impl Engine {
         self.tt.clear();
         self.time_reduction = 1.0;
         self.last_value = None;
-        self.last_size = None;
+        self.last_geometry = None;
     }
 
     /// A flag that stops the running search when set.
@@ -337,12 +337,13 @@ impl Engine {
     /// every completed iteration.
     pub fn search(&mut self, board: &Board, limits: &Limits, mut on_info: impl FnMut(&Info)) -> SearchResult {
         self.stop.store(false, Relaxed);
-        // The same stones can have the same hash but different continuations
-        // near the edge of a board of another size.
-        if self.last_size.is_some_and(|size| size != board.size()) {
+        // Neither board size nor candidate range is part of the hash.
+        // Both can change which continuations an exact score covers.
+        let geometry = (board.size(), board.candidate_range());
+        if self.last_geometry.is_some_and(|previous| previous != geometry) {
             self.clear();
         }
-        self.last_size = Some(board.size());
+        self.last_geometry = Some(geometry);
         self.tt.new_search();
         let shared = Arc::new(Shared {
             tt: Arc::clone(&self.tt),
