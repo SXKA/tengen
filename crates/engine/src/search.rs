@@ -516,6 +516,42 @@ struct RootMove {
     pv: Vec<Pos>,
 }
 
+/// Keep the usual search value and, for PV confirmation only, what
+/// remains after charging the margins of reverse futility cutoffs.
+/// Both scores follow the same moves. Table entries keep only the first.
+#[derive(Clone, Copy)]
+struct ScoutScore {
+    value: Value,
+    guarded: Value,
+}
+
+impl ScoutScore {
+    fn plain(value: Value) -> Self {
+        Self { value, guarded: value }
+    }
+
+    fn needs_pv(self, rule: Rule, alpha: Value, beta: Value) -> bool {
+        self.value > alpha
+            && (self.value < beta
+                || rule == Rule::Freestyle
+                    && self.guarded < beta
+                    && self.guarded > alpha
+                    && alpha > -MATE_BOUND
+                    && self.value < MATE_BOUND)
+    }
+}
+
+impl std::ops::Neg for ScoutScore {
+    type Output = Self;
+
+    fn neg(self) -> Self {
+        Self {
+            value: -self.value,
+            guarded: -self.guarded,
+        }
+    }
+}
+
 /// Late move reduction table under `rule`, indexed by depth and move
 /// number.
 fn reductions(rule: Rule) -> &'static [[u8; 64]; 64] {
@@ -1711,14 +1747,18 @@ impl<'a> Worker<'a> {
     /// `fdepth` is the depth left in hundredths of a ply, so that reductions
     /// and extensions can be fractional as in Rapfi; decisions within the
     /// node use whole plies (rounded down, at least one).
-    fn search<const PV: bool>(
+    fn search<const PV: bool>(&mut self, alpha: Value, beta: Value, fdepth: i32, ply: usize, cut_node: bool) -> Value {
+        self.search_scored::<PV>(alpha, beta, fdepth, ply, cut_node).value
+    }
+
+    fn search_scored<const PV: bool>(
         &mut self,
         mut alpha: Value,
         mut beta: Value,
         fdepth: i32,
         ply: usize,
         cut_node: bool,
-    ) -> Value {
+    ) -> ScoutScore {
         self.pv[ply].clear();
         if PV {
             self.seldepth = self.seldepth.max(ply);
@@ -1728,35 +1768,35 @@ impl<'a> Worker<'a> {
             self.poll();
         }
         if self.stopped() {
-            return 0;
+            return ScoutScore::plain(0);
         }
 
         let board = &self.board;
         let us = board.side_to_move();
         let them = us.opponent();
         if board.p4_count(us, Pattern4::AFive) > 0 {
-            return mate_in(ply + 1);
+            return ScoutScore::plain(mate_in(ply + 1));
         }
         let opp_fives = board.p4_count(them, Pattern4::AFive);
         if opp_fives >= 2 && (!board.rule().is_caro() || board.caro_five_blocks(them) == [None; 2]) {
-            return mated_in(ply + 2);
+            return ScoutScore::plain(mated_in(ply + 2));
         }
         if board.is_full() {
-            return 0;
+            return ScoutScore::plain(0);
         }
         // Checked before any pruning: Black left only forbidden cells has
         // lost, whatever the evaluation says.
         if us == Color::Black && self.board.black_out_of_moves() {
-            return mated_in(ply + 1);
+            return ScoutScore::plain(mated_in(ply + 1));
         }
         let board = &self.board;
         if ply >= MAX_PLY - 8 {
-            return eval::evaluate(board);
+            return ScoutScore::plain(eval::evaluate(board));
         }
         alpha = alpha.max(mated_in(ply));
         beta = beta.min(mate_in(ply + 1));
         if alpha >= beta {
-            return alpha;
+            return ScoutScore::plain(alpha);
         }
         // An open three of the opponent at the horizon: search the defences
         // instead of standing pat in quiescence (unless threat_horizon is 0:
@@ -1772,7 +1812,7 @@ impl<'a> Worker<'a> {
             fdepth
         };
         if fdepth <= 0 {
-            return self.qsearch(alpha, beta, ply, 0);
+            return ScoutScore::plain(self.qsearch(alpha, beta, ply, 0));
         }
         let depth = (fdepth / PLY).max(1);
 
@@ -1805,7 +1845,7 @@ impl<'a> Worker<'a> {
                     let bonus = self.history_bonus(depth);
                     self.history_update(us as usize, m, if v >= beta { bonus } else { -bonus });
                 }
-                return v;
+                return ScoutScore::plain(v);
             }
         }
 
@@ -1813,7 +1853,7 @@ impl<'a> Worker<'a> {
         if self.p.renju_forbidden_four != 0 && opp_fives == 0 && board.rule() == Rule::Renju {
             if us == Color::White {
                 if self.white_forbidden_four() {
-                    return mate_in(ply + 3);
+                    return ScoutScore::plain(mate_in(ply + 3));
                 }
             } else if self.p.renju_forbidden_four >= 2 && !in_threat && self.white_forbidden_four() {
                 in_threat = true;
@@ -1824,10 +1864,10 @@ impl<'a> Worker<'a> {
             && board.p4_count(us, Pattern4::BFlex4) > 0
             && board.p4_count_at_least(them, Pattern4::EBlock4) == 0
         {
-            return mate_in(ply + 3);
+            return ScoutScore::plain(mate_in(ply + 3));
         }
         if self.p.quick_win != 0 && opp_fives == 0 && self.wins_in_five(us, them) {
-            return mate_in(ply + 5);
+            return ScoutScore::plain(mate_in(ply + 5));
         }
         let board = &self.board;
 
@@ -1868,17 +1908,20 @@ impl<'a> Worker<'a> {
             // when beta is a loss: any evaluation clears it, as Rapfi
             // guards).
             let p = &self.p;
-            if depth <= p.rfp_depth
-                && beta > -MATE_BOUND
-                && static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none()) >= beta
-            {
-                return static_eval;
+            if depth <= p.rfp_depth && beta > -MATE_BOUND {
+                let reduced_eval = static_eval - p.rfp_margin(depth, improving, cut_node && tte.is_none());
+                if reduced_eval >= beta {
+                    return ScoutScore {
+                        value: static_eval,
+                        guarded: reduced_eval,
+                    };
+                }
             }
             // Razoring: far below alpha, and no forcing win changes that.
             if depth <= p.razor_depth && static_eval + p.razor_margin(depth) <= alpha {
                 let v = self.qsearch(alpha, alpha + 1, ply, 0);
                 if v <= alpha || self.p.razor_verify == 0 {
-                    return v;
+                    return ScoutScore::plain(v);
                 }
             }
             // Null move: far above beta even if the opponent moves twice,
@@ -1903,7 +1946,7 @@ impl<'a> Worker<'a> {
                 let v = -self.search::<false>(-beta, -beta + 1, fdepth - r, ply + 1, !cut_node);
                 self.board.undo_pass();
                 if v >= beta && !self.stopped() {
-                    return if v >= MATE_BOUND { beta } else { v };
+                    return ScoutScore::plain(if v >= MATE_BOUND { beta } else { v });
                 }
             }
             // ProbCut: an attack of ours that a shallower search finds well
@@ -1928,7 +1971,7 @@ impl<'a> Worker<'a> {
                         }
                         if v >= probe_beta {
                             self.lists[ply] = list;
-                            return v.min(MATE_BOUND - 1);
+                            return ScoutScore::plain(v.min(MATE_BOUND - 1));
                         }
                     }
                 }
@@ -1953,7 +1996,7 @@ impl<'a> Worker<'a> {
             };
             // Nothing left: quiescence, as Rapfi's VCF search.
             if fdepth - cut <= 0 {
-                return self.qsearch(alpha, beta, ply, 0);
+                return ScoutScore::plain(self.qsearch(alpha, beta, ply, 0));
             }
             (fdepth - cut, ((fdepth - cut) / PLY).max(1))
         } else {
@@ -1970,11 +2013,11 @@ impl<'a> Worker<'a> {
         let forced = match kind {
             Gen::Win(_) => {
                 self.lists[ply] = list;
-                return mate_in(ply + 1);
+                return ScoutScore::plain(mate_in(ply + 1));
             }
             Gen::Lost(plies) => {
                 self.lists[ply] = list;
-                return mated_in(ply + plies as usize);
+                return ScoutScore::plain(mated_in(ply + plies as usize));
             }
             Gen::Moves { forced } => forced,
         };
@@ -1983,7 +2026,7 @@ impl<'a> Worker<'a> {
             // scored above): it must play one and loses, as the Gomocup
             // judge and Rapfi score it.
             self.lists[ply] = list;
-            return mated_in(ply + 1);
+            return ScoutScore::plain(mated_in(ply + 1));
         }
         self.score_moves(&mut list, ply, tt_move);
         // On long lists the first move often cuts off or exhausts the
@@ -2001,13 +2044,14 @@ impl<'a> Worker<'a> {
             if list.is_empty() {
                 // Nothing but the excluded move: it is singular.
                 self.lists[ply] = list;
-                return alpha;
+                return ScoutScore::plain(alpha);
             }
         }
 
         let original_alpha = alpha;
         let single_reply = list.len() == 1;
         let mut best = -INFINITE;
+        let mut guarded = -INFINITE;
         let mut best_move = None;
         let mut quiets = [Pos::NONE; 32];
         let mut quiet_count = 0;
@@ -2164,7 +2208,7 @@ impl<'a> Worker<'a> {
                 self.excluded[ply] = Pos::NONE;
                 if self.stopped() {
                     self.lists[ply] = list;
-                    return 0;
+                    return ScoutScore::plain(0);
                 }
                 if v < singular_beta {
                     let double_margin =
@@ -2177,7 +2221,7 @@ impl<'a> Worker<'a> {
                         };
                 } else if singular_beta >= beta {
                     self.lists[ply] = list;
-                    return singular_beta;
+                    return ScoutScore::plain(singular_beta);
                 } else if tt_value >= beta {
                     extension = -1;
                 }
@@ -2216,9 +2260,9 @@ impl<'a> Worker<'a> {
             let mut v;
             if move_count == 1 {
                 v = if PV {
-                    -self.search::<true>(-beta, -alpha, new_fdepth, ply + 1, false)
+                    -self.search_scored::<true>(-beta, -alpha, new_fdepth, ply + 1, false)
                 } else {
-                    -self.search::<false>(-alpha - 1, -alpha, new_fdepth, ply + 1, !cut_node)
+                    -self.search_scored::<false>(-alpha - 1, -alpha, new_fdepth, ply + 1, !cut_node)
                 };
             } else {
                 let mut r = 0;
@@ -2259,25 +2303,35 @@ impl<'a> Worker<'a> {
                         new_fdepth,
                     });
                 }
-                v = -self.search::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
-                if v > alpha && r > 0 {
-                    let full = self
-                        .p
-                        .lmr_research(v - alpha, v - best, r, new_fdepth, ply < self.extension_limit());
+                v = -self.search_scored::<false>(-alpha - 1, -alpha, new_fdepth - r, ply + 1, true);
+                if v.value > alpha && r > 0 {
+                    let full = self.p.lmr_research(
+                        v.value - alpha,
+                        v.value - best,
+                        r,
+                        new_fdepth,
+                        ply < self.extension_limit(),
+                    );
                     if full > new_fdepth - r {
-                        v = -self.search::<false>(-alpha - 1, -alpha, full, ply + 1, !cut_node);
+                        v = -self.search_scored::<false>(-alpha - 1, -alpha, full, ply + 1, !cut_node);
                     }
                 }
-                if PV && v > alpha && v < beta {
-                    v = -self.search::<true>(-beta, -alpha, new_fdepth, ply + 1, false);
+                // A scout can beat alpha without its conservative bound
+                // reaching beta. Confirm that move with the full PV window.
+                if PV && v.needs_pv(self.board.rule(), alpha, beta) {
+                    v = -self.search_scored::<true>(-beta, -alpha, new_fdepth, ply + 1, false);
                 }
             }
             self.board.undo();
             if self.stopped() {
                 self.lists[ply] = list;
-                return 0;
+                return ScoutScore::plain(0);
             }
 
+            if !PV {
+                guarded = guarded.max(v.guarded);
+            }
+            let v = v.value;
             if v > best {
                 best = v;
                 if v > alpha {
@@ -2346,7 +2400,7 @@ impl<'a> Worker<'a> {
             Bound::Upper
         };
         if excluded != Pos::NONE {
-            return best;
+            return ScoutScore::plain(best);
         }
         self.shared.tt.store(
             key,
@@ -2359,7 +2413,10 @@ impl<'a> Worker<'a> {
                 is_pv: tt_pv,
             },
         );
-        best
+        ScoutScore {
+            value: best,
+            guarded: if PV { best } else { guarded },
+        }
     }
 
     /// Threat-space quiescence. The side to move blocks the opponent's four
@@ -3205,6 +3262,31 @@ mod tests {
         assert!(!keep_boundary_block(Rule::Freestyle, 1, 3, 2, Pattern4::BFlex4));
         assert!(!keep_boundary_block(Rule::Freestyle, 3, 4, 2, Pattern4::BFlex4));
         assert!(!keep_boundary_block(Rule::Freestyle, 3, 3, 2, Pattern4::CBlock4Flex3));
+    }
+
+    #[test]
+    fn confirm_freestyle_scout_cutoffs_that_depend_on_the_futility_margin() {
+        let score = ScoutScore {
+            value: 77,
+            guarded: -11,
+        };
+        assert!(score.needs_pv(Rule::Freestyle, -22, 77));
+        assert!(!score.needs_pv(Rule::Freestyle, -22, -11));
+        assert!(!score.needs_pv(Rule::Freestyle, -MATE_BOUND, 77));
+        assert!(!ScoutScore::plain(77).needs_pv(Rule::Freestyle, -22, 77));
+        assert!(
+            !ScoutScore {
+                value: MATE_BOUND,
+                ..score
+            }
+            .needs_pv(Rule::Freestyle, -22, 77)
+        );
+        for rule in [Rule::Standard, Rule::Renju, Rule::Caro, Rule::FreestyleCaro] {
+            assert!(!score.needs_pv(rule, -22, 77));
+            assert!(score.needs_pv(rule, -22, 78));
+        }
+        let child = -score;
+        assert_eq!((child.value, child.guarded), (-77, 11));
     }
 
     #[test]
