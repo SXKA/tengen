@@ -1388,6 +1388,11 @@ impl<'a> Worker<'a> {
                     })
                     .collect();
                 list.retain(|m| self.board.is_legal(m.pos));
+                if list.is_empty() {
+                    // Walls can separate every legal move from the stones.
+                    // Even in a lost position Black must avoid a foul if possible.
+                    movegen::fallback(&mut self.board, &mut list);
+                }
                 Some(plies)
             }
             Gen::Moves { .. } => None,
@@ -2749,6 +2754,58 @@ mod tests {
 
     fn best(board: &Board, depth: i32) -> SearchResult {
         Engine::new(16).search(board, &Limits::depth(depth), |_| {})
+    }
+
+    #[test]
+    fn black_can_play_outside_the_candidates_in_a_lost_renju_game() {
+        let mut board = Board::with_rule(15, Rule::Renju);
+        let gap = Pos::new(4, 0);
+        // The only block against White's vertical five makes a black six.
+        // In a continuous game walls can leave all legal moves far away.
+        for (x, y) in [
+            (1, 0),
+            (0, 0),
+            (2, 0),
+            (7, 0),
+            (3, 0),
+            (9, 0),
+            (5, 0),
+            (4, 1),
+            (6, 0),
+            (4, 2),
+            (8, 0),
+            (4, 3),
+            (4, 5),
+            (4, 4),
+        ] {
+            board.play(Pos::new(x, y));
+        }
+        for y in 0..10 {
+            for x in 0..15 {
+                let p = Pos::new(x, y);
+                if p != gap && board.is_empty(p) {
+                    board.place_wall(p);
+                }
+            }
+        }
+        assert_eq!(board.candidates().collect::<Vec<_>>(), [gap]);
+        assert!(board.is_forbidden(gap));
+        assert_eq!(board.five_point(Color::White), Some(gap));
+        let result = best(&board, 2);
+        let pos = result.best_move.unwrap();
+        assert!(board.is_legal(pos));
+        assert_eq!(result.value, mated_in(2));
+        assert_eq!(result.pv, [pos]);
+
+        // Without even a distant legal move Black really does lose now.
+        for y in 10..15 {
+            for x in 0..15 {
+                board.place_wall(Pos::new(x, y));
+            }
+        }
+        let result = best(&board, 2);
+        assert_eq!(result.best_move, Some(gap));
+        assert_eq!(result.value, mated_in(1));
     }
 
     /// How the game of `black_left_with_only_forbidden_cells_loses` went on.
