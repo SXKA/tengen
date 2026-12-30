@@ -140,9 +140,8 @@ pub fn generate(board: &mut Board, moves: &mut Vec<ScoredMove>) -> Gen {
         return Gen::Moves { forced: true };
     }
 
-    // A four-three point of the opponent wins unless answered, as in Rapfi:
-    // only the moves that take it away, and our own fours, are worth
-    // searching. If none takes it away, every move is searched.
+    // Restrict replies to a four-three only when a defence exists.
+    // A counterattack can win even if the four-three remains.
     if board.p4_count(them, Pattern4::CBlock4Flex3) > 0 {
         generate_four_three_defences(board, moves, values, context);
         if !moves.is_empty() {
@@ -307,8 +306,7 @@ fn generate_defences(
     }
 }
 
-/// Moves against an opponent with a four-three point: our own fours, and
-/// cells after which the opponent has no four-three or open-four point.
+/// Direct defences and counterattacks against an opponent's four-three.
 fn generate_four_three_defences(
     board: &mut Board,
     moves: &mut Vec<ScoredMove>,
@@ -425,7 +423,63 @@ fn generate_four_three_defences(
         .all(|m| board.p4(m.pos, us) >= Pattern4::EBlock4 || forbid && board.ambiguous_four(m.pos))
     {
         moves.clear();
+    } else if board.rule() == Rule::Standard && board.p4_count(us, Pattern4::FFlex3x2) != 0 {
+        // A double three can leave the four-three intact yet win when
+        // blocking its four creates two winning points of our own.
+        for pos in board.area_cells() {
+            if !board.is_empty(pos) || board.p4(pos, us) != Pattern4::FFlex3x2 || moves.iter().any(|m| m.pos == pos) {
+                continue;
+            }
+            board.play(pos);
+            let wins = standard_fork_wins(board, 2);
+            board.undo();
+            if wins {
+                let score = move_score(board, pos, us, values, context);
+                moves.push(ScoredMove { pos, score });
+            }
+        }
     }
+}
+
+/// Prove a win after the fork or a forced block. In standard play only
+/// the winning point itself can stop an exact five. A quiet defence or
+/// an unresolved counter-four leaves the fork unproven.
+fn standard_fork_wins(board: &mut Board, exchanges: u8) -> bool {
+    debug_assert_eq!(board.rule(), Rule::Standard);
+    let defender = board.side_to_move();
+    let attacker = defender.opponent();
+    if board.p4_count(defender, Pattern4::AFive) != 0 {
+        return false;
+    }
+    match board.p4_count(attacker, Pattern4::AFive) {
+        0 => {}
+        1 => return false,
+        _ => return true,
+    }
+    if board.p4_count(attacker, Pattern4::BFlex4) == 0 {
+        return false;
+    }
+
+    // Use the full open-four defence list. If it is empty the attacker
+    // wins in four plies, otherwise every counter-four must fail.
+    let mut replies = Vec::new();
+    let values = board.values();
+    generate_defences(board, &mut replies, values, cross_context(board, values));
+    replies.into_iter().all(|reply| {
+        if exchanges == 0 || board.p4(reply.pos, defender) < Pattern4::EBlock4 {
+            return false;
+        }
+        board.play(reply.pos);
+        let wins = board.p4_count(defender, Pattern4::AFive) == 1
+            && board.five_point(defender).is_some_and(|block| {
+                board.play(block);
+                let wins = standard_fork_wins(board, exchanges - 1);
+                board.undo();
+                wins
+            });
+        board.undo();
+        wins
+    })
 }
 
 /// Score a forcing move using the same ordering in full and local VCF generation.
@@ -608,6 +662,105 @@ mod tests {
             let (kind, cells) = generated(&mut board);
             assert_eq!(kind, Gen::Moves { forced: true });
             assert!(cells.contains(&Pos::new(3, 7)));
+        }
+    }
+
+    #[test]
+    fn standard_defences_include_a_winning_double_three() {
+        // After White plays move 20, Black can win through either
+        // four-three even though the fork itself does not stop both.
+        let mut b = Board::with_rule(15, Rule::Standard);
+        for (x, y) in [
+            (4, 4),
+            (6, 6),
+            (8, 7),
+            (7, 7),
+            (7, 4),
+            (7, 6),
+            (5, 6),
+            (7, 9),
+            (7, 8),
+            (8, 8),
+            (9, 9),
+            (6, 7),
+            (6, 4),
+            (5, 4),
+            (4, 7),
+            (6, 5),
+            (5, 8),
+            (10, 6),
+            (9, 7),
+            (9, 5),
+        ] {
+            b.play(Pos::new(x, y));
+        }
+        let fork = Pos::new(6, 9);
+        assert_eq!(b.p4_count(Color::White, Pattern4::CBlock4Flex3), 2);
+        assert_eq!(b.p4(fork, Color::Black), Pattern4::FFlex3x2);
+        let before = b.hash();
+        let (kind, cells) = generated(&mut b);
+        assert_eq!(b.hash(), before);
+        assert_eq!(b.side_to_move(), Color::Black);
+        assert_eq!(kind, Gen::Moves { forced: true });
+        for pos in [Pos::new(8, 6), Pos::new(6, 8), Pos::new(10, 4), fork] {
+            assert!(cells.contains(&pos), "missing {pos:?} in {cells:?}");
+        }
+        assert_eq!(cells.len(), 4);
+
+        // The forced block after White's counter-four gives Black two fives.
+        b.play(fork);
+        b.play(Pos::new(8, 6));
+        assert_eq!(b.five_point(Color::White), Some(Pos::new(9, 6)));
+        b.play(Pos::new(9, 6));
+        assert_eq!(b.p4_count(Color::Black, Pattern4::AFive), 2);
+        assert_eq!(generated(&mut b).0, Gen::Lost(2));
+    }
+
+    #[test]
+    fn standard_double_three_must_survive_counterfours() {
+        let fork = Pos::new(6, 9);
+        let stones = [
+            (4, 4),
+            (6, 6),
+            (8, 7),
+            (7, 7),
+            (7, 8),
+            (7, 6),
+            (6, 4),
+            (6, 7),
+            (4, 7),
+            (6, 5),
+            (5, 8),
+            (10, 6),
+            (9, 7),
+            (9, 5),
+        ];
+        for reverse in [false, true] {
+            let mut b = Board::with_rule(15, Rule::Standard);
+            if reverse {
+                // A distant first move swaps the colours in the same shape.
+                b.play(Pos::new(14, 14));
+            }
+            for (x, y) in stones {
+                b.play(Pos::new(x, y));
+            }
+            let us = b.side_to_move();
+            assert_eq!(b.p4(fork, us), Pattern4::FFlex3x2);
+            let (kind, cells) = generated(&mut b);
+            assert_eq!(kind, Gen::Moves { forced: true });
+            assert!(cells.contains(&fork));
+            if !reverse {
+                // Another White stone enables a counterattack.
+                b.play(Pos::new(0, 0));
+                b.play(Pos::new(6, 2));
+                assert_eq!(b.p4(fork, us), Pattern4::FFlex3x2);
+                let (kind, cells) = generated(&mut b);
+                assert_eq!(kind, Gen::Moves { forced: true });
+                assert!(!cells.contains(&fork));
+                b.undo();
+                b.undo();
+                assert!(generated(&mut b).1.contains(&fork));
+            }
         }
     }
 
