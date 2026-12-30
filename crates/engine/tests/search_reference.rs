@@ -17,7 +17,7 @@ use tengen_engine::eval::{self, Value};
 use tengen_engine::movegen::{self, Gen};
 use tengen_engine::pattern::Pattern4;
 use tengen_engine::search::{self, INFINITE, MATE_BOUND, Params, mate_in, mated_in};
-use tengen_engine::{Engine, Limits, Pos, Rule};
+use tengen_engine::{CandidateRange, Engine, Limits, Pos, Rule};
 
 /// Parameters that leave a full-width search: nothing is pruned, reduced or
 /// extended, and quiescence only plays forced blocks. Every selective
@@ -209,37 +209,48 @@ fn run(
     (failures, decided)
 }
 
-/// A stone near a border has different continuations on a larger board.
-/// An exact score from one board cannot be reused on the other.
-fn check_size_change() {
+/// The same stones have different continuations when the board dimensions
+/// or candidate range change. Reusing an engine must match a fresh search.
+fn check_search_reset(previous: &Board, mut next: Board) {
+    let rule = next.rule();
+    let mut engine = Engine::new(1);
+    let limits = Limits::depth(2);
+    engine.search(previous, &limits, |_| {});
+    let reused = engine.search(&next, &limits, |_| {});
+    engine.clear();
+    let fresh = engine.search(&next, &limits, |_| {});
+    if search::params_for(rule).border_candidates != 0 {
+        next.expand_border_candidates();
+    }
+    assert_eq!(fresh.value, negamax(&mut next, 2, 0));
+    assert_eq!(reused.value, fresh.value, "{rule}");
+    assert_eq!(reused.best_move, fresh.best_move, "{rule}");
+    assert_eq!(reused.pv, fresh.pv, "{rule}");
+    assert_eq!(reused.nodes, fresh.nodes, "{rule}");
+}
+
+fn check_board_changes() {
     for rule in Rule::ALL {
         let mut large = Board::with_rule(20, rule);
         let mut small = Board::with_rule(15, rule);
         let stone = Pos::new(13, 0);
         large.play(stone);
         small.play(stone);
+        check_search_reset(&large, small);
 
-        let mut engine = Engine::new(1);
-        let limits = Limits::depth(2);
-        engine.search(&large, &limits, |_| {});
-        let resized = engine.search(&small, &limits, |_| {});
-        engine.clear();
-        let fresh = engine.search(&small, &limits, |_| {});
-        if search::params_for(rule).border_candidates != 0 {
-            small.expand_border_candidates();
-        }
-        assert_eq!(fresh.value, negamax(&mut small, 2, 0));
-        assert_eq!(resized.value, fresh.value, "{rule}");
-        assert_eq!(resized.best_move, fresh.best_move, "{rule}");
-        assert_eq!(resized.pv, fresh.pv, "{rule}");
-        assert_eq!(resized.nodes, fresh.nodes, "{rule}");
+        let mut wide = Board::with_candidates(9, rule, CandidateRange::Square3);
+        let mut narrow = Board::with_candidates(9, rule, CandidateRange::Square1Line2);
+        let center = Pos::new(4, 4);
+        wide.play(center);
+        narrow.play(center);
+        check_search_reset(&wide, narrow);
     }
 }
 
 #[test]
 fn full_width_search_matches_negamax() {
     search::set_params(Params::parse(NO_SELECTIVITY).unwrap()).unwrap();
-    check_size_change();
+    check_board_changes();
     // A fixed seed keeps CI deterministic; set TENGEN_SEED to fuzz more.
     let seed = std::env::var("TENGEN_SEED").map_or(2026, |s| s.parse().expect("TENGEN_SEED is a number"));
     let mut rng = Lcg(seed);
