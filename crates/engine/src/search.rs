@@ -2480,16 +2480,37 @@ impl<'a> Worker<'a> {
                     if !renju {
                         return p4 < Pattern4::EBlock4;
                     }
-                    // Black blocks with a four, or on a cell that only looks
-                    // forbidden; and the three must have an open four left.
-                    let defended = p4 >= Pattern4::EBlock4
-                        || them == Color::Black && p4 == Pattern4::Forbidden && !self.board.is_forbidden(block);
-                    !defended && (!rapfi || self.board.p4_count(us, Pattern4::BFlex4) > 0)
+                    self.renju_four_three_wins(us, block, p4)
                 })
             };
             self.board.undo();
             wins
         })
+    }
+
+    // Keep this rule-specific check out of the shared search loops.
+    #[inline(never)]
+    fn renju_four_three_wins(&mut self, us: Color, block: Pos, reply: Pattern4) -> bool {
+        if reply >= Pattern4::EBlock4
+            || us == Color::White && reply == Pattern4::Forbidden && !self.board.is_forbidden(block)
+        {
+            return false;
+        }
+        if self.p.quick_win < 2 {
+            return true;
+        }
+        if self.board.p4_count(us, Pattern4::BFlex4) == 0 {
+            return false;
+        }
+        if us == Color::White {
+            return true;
+        }
+        // The attack may free a different black open four by breaking
+        // a foul. The forced white block can close it again.
+        self.board.play(block);
+        let survives = self.board.p4_count(us, Pattern4::BFlex4) > 0;
+        self.board.undo();
+        survives
     }
 
     #[cold]
@@ -2837,7 +2858,7 @@ mod tests {
     // Black has a single forced block. White's next attack fills one of
     // the two possible fives at a black double-four point. Black can now
     // play there legally and threaten five, refuting the short mate.
-    fn check_revealed_four(moves: &str, forced: Pos, attack: Pos, reply: Pos, kind: Pattern4) {
+    fn played_renju(moves: &str) -> Board {
         let mut b = Board::with_rule(15, Rule::Renju);
         for stone in moves.split_whitespace() {
             let (x, y) = stone.split_once(',').unwrap();
@@ -2845,6 +2866,58 @@ mod tests {
             assert!(b.is_legal(p));
             b.play(p);
         }
+        b
+    }
+
+    #[test]
+    fn renju_forced_block_can_close_the_only_black_open_four() {
+        // After F11, Black H8 threatens J8. H10 would be a double four.
+        // J10 becomes legal, but J8 also closes its vertical four.
+        let mut b = played_renju(
+            "6,7 1,1 8,7 2,1 10,7 4,1 9,8 1,2 9,10 1,4 9,11 6,6 8,8 6,8 10,10 11,10 12,12 10,11 \
+             7,8 8,9 7,6 2,9 3,9 7,4 4,9 6,5 6,9 5,8 14,1 10,8 10,0 9,6 13,4 5,7 4,11",
+        );
+        let forced = Pos::new(5, 10);
+        let attack = Pos::new(7, 7);
+        let block = Pos::new(9, 7);
+        let other = Pos::new(9, 9);
+        assert_eq!(b.five_point(Color::Black), Some(forced));
+        let result = best(&b, 12);
+        assert_eq!(result.best_move, Some(forced));
+        b.play(forced);
+        assert_eq!(b.p4(attack, Color::Black), Pattern4::CBlock4Flex3);
+        assert!(b.is_forbidden(other));
+        let key = b.hash();
+        b.play(attack);
+        assert_eq!(b.five_point(Color::Black), Some(block));
+        assert!(b.is_forbidden(Pos::new(7, 9)));
+        assert_eq!(b.p4(other, Color::Black), Pattern4::BFlex4);
+        assert_eq!(b.p4_count(Color::Black, Pattern4::BFlex4), 1);
+        assert!(b.p4(block, Color::White) < Pattern4::EBlock4);
+        b.play(block);
+        assert_eq!(b.p4_count(Color::Black, Pattern4::BFlex4), 0);
+        b.undo();
+        b.undo();
+        with_worker(b, |w| {
+            assert!(!w.wins_in_five(Color::Black, Color::White));
+            assert_eq!(w.board.hash(), key);
+        });
+        assert!(result.value > mated_in(6), "{result:?}");
+    }
+
+    #[test]
+    fn renju_four_three_still_wins_if_the_open_four_survives() {
+        let b = played_renju("6,7 1,1 8,7 2,1 10,7 4,1 7,6 1,2 7,8 1,4");
+        assert_eq!(b.p4(Pos::new(7, 7), Color::Black), Pattern4::CBlock4Flex3);
+        let key = b.hash();
+        with_worker(b, |w| {
+            assert!(w.wins_in_five(Color::Black, Color::White));
+            assert_eq!(w.board.hash(), key);
+        });
+    }
+
+    fn check_revealed_four(moves: &str, forced: Pos, attack: Pos, reply: Pos, kind: Pattern4) {
+        let mut b = played_renju(moves);
         assert_eq!(b.five_point(Color::White), Some(forced));
         let result = best(&b, 12);
         assert_eq!(result.best_move, Some(forced));
