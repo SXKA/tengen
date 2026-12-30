@@ -678,14 +678,21 @@ impl Board {
     }
 
     /// What `color` would form on the empty `f` if its opponent also held
-    /// the empty `q`, without playing it. `None` for Black under renju
-    /// rules, where a stone can lift a forbidden point and the move must be
-    /// played to know.
+    /// the empty `q`, without playing it. Returns `None` for Renju Black,
+    /// whose forbidden points can become new threats when White plays.
     #[inline]
     pub fn p4_if_opponent_at(&self, f: Pos, color: Color, q: Pos) -> Option<Pattern4> {
         if self.renju && color == Color::Black {
             return None;
         }
+        Some(self.projected_p4(f, color, q))
+    }
+
+    /// Raw pattern at the empty point `f` after an opposing stone at `q`.
+    /// For Renju Black this includes tentative fouls. A single projection
+    /// cannot rule out a newly available threat on a different point.
+    #[inline]
+    pub(crate) fn projected_p4(&self, f: Pos, color: Color, q: Pos) -> Pattern4 {
         let reach = if self.large.is_some() { 5 } else { 4 };
         let dx = q.x() as i32 - f.x() as i32;
         let dy = q.y() as i32 - f.y() as i32;
@@ -704,7 +711,7 @@ impl Board {
             None
         };
         let Some(dir) = dir else {
-            return Some(self.p4(f, color));
+            return self.p4(f, color);
         };
         let tables = Tables::get();
         let (line, at) = self.line_of(f, dir);
@@ -719,13 +726,13 @@ impl Board {
         match self.large {
             None => {
                 patterns.set(dir, tables.line(own >> 1, (other | block) >> 1));
-                Some(tables.pattern4(tables.packed_code(patterns)))
+                tables.pattern4(tables.packed_code(patterns))
             }
             Some(large) => {
                 let entry = large[c].entry(own | edge, other | block);
                 patterns.set(dir, PATTERN_OF[(entry & 0x0f) as usize]);
                 let flags = (cell.flags[c] & !(1 << dir)) | ((entry & LINE_FORBIDDEN != 0) as u8) << dir;
-                Some(self.combine(c, tables.packed_code(patterns), flags, tables))
+                self.combine(c, tables.packed_code(patterns), flags, tables)
             }
         }
     }
@@ -1709,6 +1716,43 @@ pub(crate) mod tests {
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             (self.0 % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn renju_projection_matches_play() {
+        let black = Color::Black;
+        for range in CandidateRange::ALL {
+            for walls in [false, true] {
+                let mut b = Board::with_candidates(11, Rule::Renju, range);
+                if walls {
+                    b.place_wall(Pos::new(0, 8));
+                    b.place_wall(Pos::new(5, 3));
+                }
+                for (x, y) in [(1, 4), (7, 8), (2, 4), (6, 2), (3, 4), (5, 5), (2, 2), (8, 8), (4, 6)] {
+                    b.play(Pos::new(x, y));
+                }
+                assert_eq!(b.side_to_move(), Color::White);
+                let empty: Vec<_> = (0..b.size())
+                    .flat_map(|y| (0..b.size()).map(move |x| Pos::new(x, y)))
+                    .filter(|&p| b.is_empty(p))
+                    .collect();
+                for &q in &empty {
+                    let points = empty.iter().copied().filter(|&f| f != q);
+                    let projected: Vec<_> = points
+                        .clone()
+                        .map(|f| {
+                            assert_eq!(b.p4_if_opponent_at(f, black, q), None);
+                            b.projected_p4(f, black, q)
+                        })
+                        .collect();
+                    b.play(q);
+                    for (f, p4) in points.zip(projected) {
+                        assert_eq!(p4, b.p4(f, black), "f {f:?}, q {q:?}");
+                    }
+                    b.undo();
+                }
+            }
         }
     }
 

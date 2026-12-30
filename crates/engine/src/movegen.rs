@@ -182,18 +182,28 @@ fn fallback(board: &mut Board, moves: &mut Vec<ScoredMove>) {
     }
 }
 
-/// Moves against an opponent who can make an open four: our own fours, and
-/// cells after which no open-four point remains.
-/// Whether a stone on `pos` leaves `them` no point of `threat` or better
-/// among `points` (every such point on the board), worked out without
-/// playing it; `None` when the board cannot (see
-/// [`Board::p4_if_opponent_at`]), or when `them` is Black under renju: a
-/// White stone can take away the reason a cell of Black's is forbidden,
-/// so that a new threat appears where none was counted.
+/// If any original threat survives, this block fails. Otherwise a White
+/// stone can still free a different Black four by breaking a foul. Without
+/// any such marked points the original list covers every possible threat.
+#[inline(never)]
+fn stops_black_threats(board: &Board, points: &[Pos], pos: Pos, threat: Pattern4) -> Option<bool> {
+    for &f in points {
+        if f != pos {
+            let after = board.projected_p4(f, Color::Black, pos);
+            if after == threat || after == Pattern4::BFlex4 {
+                return Some(false);
+            }
+        }
+    }
+    (board.p4_count(Color::Black, Pattern4::Forbidden) == 0).then_some(true)
+}
+
+/// Whether a stone on `pos` stops every opposing threat of this kind or
+/// stronger. Return `None` if the caller needs a full play and undo.
 #[inline]
 fn stops_all(board: &Board, points: &[Pos], them: Color, pos: Pos, threat: Pattern4) -> Option<bool> {
     if board.rule() == Rule::Renju && them == Color::Black {
-        return None;
+        return stops_black_threats(board, points, pos, threat);
     }
     for &f in points {
         if f != pos && board.p4_if_opponent_at(f, them, pos)? >= threat {
@@ -292,8 +302,6 @@ fn generate_defences(
             moves.push(ScoredMove { pos, score });
             continue;
         }
-        // Our stone only takes from the opponent: it stops the open four if
-        // none of its points is still one.
         let stops = stops_all(board, &points, them, pos, Pattern4::BFlex4).unwrap_or_else(|| {
             board.play(pos);
             let stops = board.p4_count(them, Pattern4::BFlex4) == 0;
@@ -800,6 +808,106 @@ mod tests {
             generated(&mut board),
             (Gen::Moves { forced: true }, vec![Pos::new(7, 0)])
         );
+    }
+
+    #[test]
+    fn renju_white_blocks_can_release_black_threats() {
+        use Color::{Black, White};
+        use Pattern4::{BFlex4, CBlock4Flex3, Forbidden};
+
+        // White stops every original threat but frees a different one.
+        let check = |moves: &[(usize, usize)], threat, block, freed, after| {
+            let mut b = Board::with_rule(15, Rule::Renju);
+            for &(x, y) in moves {
+                let pos = Pos::new(x, y);
+                assert!(b.is_legal(pos));
+                b.play(pos);
+            }
+            assert_eq!(b.side_to_move(), White);
+            let points = threat_points(&b, Black, threat);
+            assert!(!points.is_empty());
+            assert_eq!(b.p4(freed, Black), Forbidden);
+            assert_eq!(stops_all(&b, &points, Black, block, threat), None);
+            b.play(block);
+            assert!(points.iter().all(|&p| p == block || b.p4(p, Black) < threat));
+            assert_eq!(b.p4(freed, Black), after);
+            b.undo();
+            assert_eq!(b.p4(freed, Black), Forbidden);
+        };
+        check(
+            &[
+                (0, 6),
+                (4, 8),
+                (0, 8),
+                (5, 7),
+                (3, 6),
+                (5, 6),
+                (4, 5),
+                (0, 4),
+                (0, 7),
+                (1, 7),
+                (2, 7),
+            ],
+            BFlex4,
+            Pos::new(1, 8),
+            Pos::new(0, 9),
+            BFlex4,
+        );
+        check(
+            &[
+                (7, 4),
+                (6, 3),
+                (8, 5),
+                (6, 8),
+                (9, 7),
+                (7, 9),
+                (9, 8),
+                (3, 6),
+                (8, 8),
+                (2, 7),
+                (10, 7),
+                (10, 4),
+                (9, 5),
+            ],
+            CBlock4Flex3,
+            Pos::new(11, 8),
+            Pos::new(9, 6),
+            BFlex4,
+        );
+        check(
+            &[
+                (10, 6),
+                (7, 6),
+                (10, 8),
+                (8, 10),
+                (9, 9),
+                (12, 8),
+                (11, 7),
+                (10, 9),
+                (8, 6),
+                (9, 7),
+                (10, 4),
+                (9, 5),
+                (9, 6),
+                (9, 10),
+                (11, 5),
+            ],
+            CBlock4Flex3,
+            Pos::new(11, 6),
+            Pos::new(12, 6),
+            CBlock4Flex3,
+        );
+
+        // With no forbidden points, both answers are conclusive.
+        let mut b = Board::with_rule(15, Rule::Renju);
+        for (x, y) in [(6, 5), (12, 12), (7, 5), (12, 2), (8, 5)] {
+            b.play(Pos::new(x, y));
+        }
+        let points = threat_points(&b, Black, BFlex4);
+        assert_eq!(points.len(), 2);
+        assert_eq!(b.p4_count(Black, Forbidden), 0);
+        assert_eq!(stops_all(&b, &points, Black, Pos::new(4, 5), BFlex4), Some(false));
+        assert_eq!(stops_all(&b, &points, Black, Pos::new(5, 5), BFlex4), Some(true));
     }
 
     #[test]
