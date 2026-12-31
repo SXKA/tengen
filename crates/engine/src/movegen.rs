@@ -172,7 +172,7 @@ fn forbids(board: &Board) -> bool {
 
 /// Moves when no cell is near a stone: the center on an empty board, else
 /// the legal cell closest to it.
-fn fallback(board: &mut Board, moves: &mut Vec<ScoredMove>) {
+pub(crate) fn fallback(board: &mut Board, moves: &mut Vec<ScoredMove>) {
     let center = board.center();
     let n = board.size();
     let mut cells: Vec<Pos> = (0..n * n).map(|i| Pos::new(i % n, i / n)).collect();
