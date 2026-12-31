@@ -232,7 +232,7 @@ const CENTER: u32 = HALF_WINDOW;
 const LINE_ENTRIES: usize = 1 << (2 * WINDOW_BITS);
 
 #[inline]
-fn table_index(own: u32, blocked: u32) -> usize {
+pub(crate) fn table_index(own: u32, blocked: u32) -> usize {
     ((own & WINDOW_MASK) | ((blocked & WINDOW_MASK) << WINDOW_BITS)) as usize
 }
 
@@ -300,7 +300,12 @@ impl Tables {
     /// `own` and `blocked` hold the 9 window cells, bit 4 being the center.
     #[inline]
     pub fn line(&self, own: u32, blocked: u32) -> Pattern {
-        self.line[table_index(own, blocked)]
+        self.line_at(table_index(own, blocked))
+    }
+
+    #[inline]
+    pub(crate) fn line_at(&self, index: usize) -> Pattern {
+        self.line[index]
     }
 
     /// Pattern code of four line patterns, in any order.
@@ -545,7 +550,12 @@ impl LineTable {
     /// stone and off-board cells.
     #[inline]
     pub fn entry(&self, own: u32, blocked: u32) -> u8 {
-        self.entries[large_index(own, blocked)]
+        self.entry_at(large_index(own, blocked))
+    }
+
+    #[inline]
+    pub(crate) fn entry_at(&self, index: usize) -> u8 {
+        self.entries[index]
     }
 
     fn build(semantics: Semantics) -> LineTable {
@@ -579,7 +589,7 @@ impl LineTable {
 
 /// Index of a [`LineTable`] entry: both 11-bit windows without the center.
 #[inline]
-fn large_index(own: u32, blocked: u32) -> usize {
+pub(crate) fn large_index(own: u32, blocked: u32) -> usize {
     let squeeze = |m: u32| (m & 0x1f) | ((m >> 1) & 0x3e0);
     (squeeze(own) | (squeeze(blocked) << 10)) as usize
 }
