@@ -230,6 +230,21 @@ fn check_search_reset(previous: &Board, mut next: Board) {
 }
 
 fn check_board_changes() {
+    // The same stones can have different reply sets when the first
+    // moves are close to the edge. Search the wider position first.
+    let corner = Pos::new(0, 0);
+    let edge = Pos::new(6, 0);
+    let center = Pos::new(4, 4);
+    let [wide, narrow] = [[corner, edge, center], [center, edge, corner]].map(|moves| {
+        let mut board = Board::with_candidates(9, Rule::Freestyle, CandidateRange::Square1Line2);
+        for pos in moves {
+            board.play(pos);
+        }
+        board
+    });
+    assert_eq!(wide.hash(), narrow.hash());
+    check_search_reset(&wide, narrow);
+
     for rule in Rule::ALL {
         let mut large = Board::with_rule(20, rule);
         let mut small = Board::with_rule(15, rule);

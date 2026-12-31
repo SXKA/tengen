@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
-use crate::board::{Board, CELLS, CandidateRange, Color, Pos};
+use crate::board::{Board, BorderExpansion, CELLS, CandidateRange, Color, Pos};
 use crate::eval::{self, Value};
 use crate::movegen::{self, Gen, ScoredMove};
 use crate::pattern::Pattern4;
@@ -274,7 +274,7 @@ pub struct Engine {
     /// and that move's value, carried to the next move of the game.
     time_reduction: f64,
     last_value: Option<Value>,
-    last_geometry: Option<(usize, CandidateRange)>,
+    last_geometry: Option<(usize, CandidateRange, Option<BorderExpansion>)>,
 }
 
 impl Engine {
@@ -337,9 +337,10 @@ impl Engine {
     /// every completed iteration.
     pub fn search(&mut self, board: &Board, limits: &Limits, mut on_info: impl FnMut(&Info)) -> SearchResult {
         self.stop.store(false, Relaxed);
-        // Neither board size nor candidate range is part of the hash.
-        // Both can change which continuations an exact score covers.
-        let geometry = (board.size(), board.candidate_range());
+        // The hash does not include board size, candidate range or
+        // the extra candidates introduced by a border opening.
+        let expansion = board.search_expansion(params_for(board.rule()).border_candidates != 0);
+        let geometry = (board.size(), board.candidate_range(), expansion);
         if self.last_geometry.is_some_and(|previous| previous != geometry) {
             self.clear();
         }

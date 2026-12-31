@@ -127,6 +127,13 @@ pub struct Area {
     pub y1: u8,
 }
 
+/// Candidate coverage that depends on the opening sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BorderExpansion {
+    rows: [u32; MAX_SIZE],
+    area: Area,
+}
+
 impl Area {
     fn empty() -> Area {
         Area {
@@ -1582,14 +1589,14 @@ impl Board {
         }
     }
 
-    /// As Rapfi before each search (`Opening::expandCandidate`): around the
-    /// first stones of the game while they stand on the border (radius 4)
-    /// or within two cells of it (radius 3), every empty cell becomes a
-    /// candidate, so an opening played along an edge keeps central replies.
-    pub fn expand_border_candidates(&mut self) {
+    /// Coverage added by the initial sequence of stones near the edge.
+    /// Include occupied cells here so playing a stone inside this region
+    /// does not by itself change the search geometry.
+    fn border_expansion(&self) -> Option<BorderExpansion> {
         let edge = self.size - 1;
-        let moves: Vec<Pos> = self.moves().collect();
-        for pos in moves {
+        let mut area = Area::empty();
+        let mut rows = [0; MAX_SIZE];
+        for pos in self.moves() {
             if pos == Pos::NONE {
                 break;
             }
@@ -1601,17 +1608,55 @@ impl Board {
                 _ => break,
             };
             let (lo, hi) = (x.saturating_sub(r), (x + r).min(edge));
-            let row_mask = ((1u64 << (hi - lo + 1)) - 1) << lo;
-            for yy in y.saturating_sub(r)..=(y + r).min(edge) {
-                let occupied = (self.lines[0][0][yy] | self.lines[1][0][yy] | self.walls[0][yy]) as u64 >> PAD;
-                self.cand[yy] |= (row_mask & !occupied) as u32;
+            let (top, bottom) = (y.saturating_sub(r), (y + r).min(edge));
+            let row_mask = ((1u32 << (hi - lo + 1)) - 1) << lo;
+            for row in &mut rows[top..=bottom] {
+                *row |= row_mask;
             }
-            let a = &mut self.area;
-            a.x0 = a.x0.min(x.saturating_sub(r) as u8);
-            a.y0 = a.y0.min(y.saturating_sub(r) as u8);
-            a.x1 = a.x1.max((x + r).min(edge) as u8);
-            a.y1 = a.y1.max((y + r).min(edge) as u8);
+            area.x0 = area.x0.min(lo as u8);
+            area.x1 = area.x1.max(hi as u8);
+            area.y0 = area.y0.min(top as u8);
+            area.y1 = area.y1.max(bottom as u8);
         }
+        (area.y0 <= area.y1).then_some(BorderExpansion { rows, area })
+    }
+
+    /// Ordinary candidates follow from the stones and the range, but extra
+    /// candidates from a border opening depend on the order of play.
+    pub(crate) fn search_expansion(&self, automatic: bool) -> Option<BorderExpansion> {
+        let expansion = self.border_expansion()?;
+        if automatic {
+            return Some(expansion);
+        }
+        // The caller might already have expanded this board. Subtract
+        // ordinary candidates using the same stencil as add_candidates.
+        // The padding allows radius MAX_REACH around even a corner.
+        let mut ordinary = [0u64; MAX_SIZE + CAND_ROWS - 1];
+        for p in self.moves().filter(|&p| p != Pos::NONE) {
+            for (row, stencil) in ordinary[p.y()..].iter_mut().zip(self.range.rows()) {
+                *row |= stencil << p.x();
+            }
+        }
+        let rows = std::array::from_fn(|y| self.cand[y] & !((ordinary[y + MAX_REACH as usize] >> MAX_REACH) as u32));
+        (rows != [0; MAX_SIZE]).then_some(BorderExpansion { rows, area: self.area })
+    }
+
+    /// As Rapfi before each search (`Opening::expandCandidate`): around the
+    /// first stones of the game while they stand on the border (radius 4)
+    /// or within two cells of it (radius 3), every empty cell becomes a
+    /// candidate, so an opening played along an edge keeps central replies.
+    pub fn expand_border_candidates(&mut self) {
+        let Some(BorderExpansion { rows, area }) = self.border_expansion() else {
+            return;
+        };
+        for (y, row) in rows.into_iter().enumerate().take(self.size) {
+            let occupied = (self.lines[0][0][y] | self.lines[1][0][y] | self.walls[0][y]) >> PAD;
+            self.cand[y] |= row & !occupied;
+        }
+        self.area.x0 = self.area.x0.min(area.x0);
+        self.area.y0 = self.area.y0.min(area.y0);
+        self.area.x1 = self.area.x1.max(area.x1);
+        self.area.y1 = self.area.y1.max(area.y1);
     }
 
     fn extend_area(&mut self, pos: Pos) {
