@@ -1400,9 +1400,32 @@ impl Board {
         }
 
         // Only the patterns along the line through `pos` change.
+        // Skip microcoded PEXT on older AMD CPUs with SSE4a but no VAES.
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("bmi2")
+            && (!std::is_x86_feature_detected!("sse4a") || std::is_x86_feature_detected!("vaes"))
+        {
+            // SAFETY: the current CPU reports BMI2 support above.
+            return unsafe { self.update_extracted::<JOURNAL>(pos, tables, values) };
+        }
         match self.large {
-            None => self.update_lines::<JOURNAL>(pos, tables, values, None),
+            None => self.update_lines::<JOURNAL>(pos, tables, values, None, |a, b, k| {
+                crate::pattern::table_index(a >> k, b >> k)
+            }),
             Some(lines) => self.update_large_lines::<JOURNAL>(pos, tables, values, lines),
+        }
+    }
+
+    // Keep the two table formats separate throughout the loop. Each pair
+    // of full-length planes is constant for all neighbours on that line.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "bmi2")]
+    fn update_extracted<const JOURNAL: bool>(&mut self, pos: Pos, tables: &Tables, values: &eval::CellValues) {
+        match self.large {
+            None => self.update_lines::<JOURNAL>(pos, tables, values, None, |a, b, k| extract_index::<false>(a, b, k)),
+            Some(lines) => self.update_lines::<JOURNAL>(pos, tables, values, Some(lines), |a, b, k| {
+                extract_index::<true>(a, b, k)
+            }),
         }
     }
 
@@ -1415,11 +1438,13 @@ impl Board {
         values: &eval::CellValues,
         lines: [&'static LineTable; 2],
     ) {
-        self.update_lines::<JOURNAL>(pos, tables, values, Some(lines));
+        self.update_lines::<JOURNAL>(pos, tables, values, Some(lines), |a, b, k| {
+            crate::pattern::large_index(a >> k, b >> k)
+        });
     }
 
     /// Update the empty cells within reach of `pos` along its four lines.
-    /// Both callers supply a known table variant for the whole update.
+    /// Each caller supplies a fixed table format and index calculation.
     #[inline(always)]
     fn update_lines<const JOURNAL: bool>(
         &mut self,
@@ -1427,6 +1452,7 @@ impl Board {
         tables: &Tables,
         values: &eval::CellValues,
         large: Option<[&'static LineTable; 2]>,
+        index: impl Fn(u32, u32, usize) -> usize,
     ) {
         for (dir, delta) in DELTA.into_iter().enumerate() {
             let (line, at) = self.line_of(pos, dir);
@@ -1451,8 +1477,8 @@ impl Board {
                     // in the blocked plane, just as in entries().
                     let shift = at + bit - PAD;
                     let new = [
-                        b.entry((black | edge) >> shift, (white | block) >> shift),
-                        w.entry((white | edge) >> shift, (black | block) >> shift),
+                        b.entry_at(index(black | edge, white | block, shift)),
+                        w.entry_at(index(white | edge, black | block, shift)),
                     ];
                     self.update_direction::<JOURNAL>(next, dir, tables, values, new);
                 } else {
@@ -1460,8 +1486,8 @@ impl Board {
                     // the start. Its freestyle window has radius four.
                     let shift = at + bit - reach;
                     let new = [
-                        tables.line(black >> shift, (white | block) >> shift),
-                        tables.line(white >> shift, (black | block) >> shift),
+                        tables.line_at(index(black, white | block, shift)),
+                        tables.line_at(index(white, black | block, shift)),
                     ];
                     self.update_direction_small::<JOURNAL>(next, dir, tables, values, new);
                 }
@@ -1627,8 +1653,53 @@ impl std::fmt::Display for Board {
     }
 }
 
+/// Extract both planes with one shift and one parallel bit extract.
+/// The short table keeps the center, while the wide one skips bit 5
+/// in each half. The leftmost board cell uses shift 0 (wide) or 1
+/// (short), and even on a 20x20 board the window ends before bit 32.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "bmi2")]
+fn extract_index<const WIDE: bool>(own: u32, blocked: u32, shift: usize) -> usize {
+    use std::arch::x86_64::_pext_u64;
+    let pair = u64::from(own) | (u64::from(blocked) << 32);
+    // Make the index bounds explicit for the array accesses.
+    if WIDE {
+        _pext_u64(pair >> shift, 0x0000_07df_0000_07df) as usize & 0x0f_ffff
+    } else {
+        _pext_u64(pair >> shift, 0x0000_01ff_0000_01ff) as usize & 0x03_ffff
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn extracted_indices_match_portable_windows() {
+        if !std::is_x86_feature_detected!("bmi2") {
+            return;
+        }
+        // Single and complementary bits cover both words, including the
+        // center and all the bits outside each possible window.
+        for at in 0..MAX_SIZE {
+            for bit in 0..64 {
+                for bits in [1_u64 << bit, !(1_u64 << bit)] {
+                    let own = bits as u32;
+                    let blocked = (bits >> 32) as u32;
+                    // SAFETY: the test checked BMI2 support before the loop.
+                    let (small, large) = unsafe {
+                        (
+                            extract_index::<false>(own, blocked, at + 1),
+                            extract_index::<true>(own, blocked, at),
+                        )
+                    };
+                    assert_eq!(small, crate::pattern::table_index(own >> (at + 1), blocked >> (at + 1)));
+                    assert_eq!(large, crate::pattern::large_index(own >> at, blocked >> at));
+                }
+            }
+        }
+    }
+
     #[test]
     fn border_openings_widen_the_candidates() {
         let mut board = Board::with_rule(15, Rule::Freestyle);
