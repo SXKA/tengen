@@ -250,15 +250,27 @@ impl Patterns {
 
     #[inline]
     pub fn get(self, dir: usize) -> Pattern {
+        Pattern::ALL[self.nibble(dir) as usize]
+    }
+
+    /// The line tables store this same four-bit discriminant. Compare
+    /// it directly when the board only needs to detect a change.
+    #[inline]
+    pub(crate) fn nibble(self, dir: usize) -> u8 {
         debug_assert!(dir < 4);
-        Pattern::ALL[((self.0 >> (4 * dir)) & 15) as usize]
+        ((self.0 >> (4 * dir)) & 15) as u8
     }
 
     #[inline]
     pub fn set(&mut self, dir: usize, pattern: Pattern) {
-        debug_assert!(dir < 4);
+        self.set_nibble(dir, pattern as u8);
+    }
+
+    #[inline]
+    pub(crate) fn set_nibble(&mut self, dir: usize, nibble: u8) {
+        debug_assert!(dir < 4 && nibble < 16);
         let shift = 4 * dir;
-        self.0 = (self.0 & !(15 << shift)) | (pattern as u16) << shift;
+        self.0 = (self.0 & !(15 << shift)) | (u16::from(nibble) & 15) << shift;
     }
 }
 
@@ -1177,6 +1189,14 @@ mod tests {
             for (dir, &line) in lines.iter().enumerate() {
                 updated.set(dir, line);
                 assert_eq!(updated.get(dir), line);
+                assert_eq!(packed.nibble(dir), line as u8);
+                for (i, &entry) in Pattern::ALL.iter().enumerate() {
+                    let mut raw = packed;
+                    raw.set_nibble(dir, i as u8);
+                    let mut expected = lines;
+                    expected[dir] = entry;
+                    assert_eq!(raw, Patterns::new(expected));
+                }
             }
             assert_eq!(updated, packed);
             lines.sort_unstable();

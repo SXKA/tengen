@@ -1484,7 +1484,7 @@ impl Board {
     ) {
         let i = slot(pos);
         let old = self.cells[i];
-        if old.pattern[0].get(dir) == new[0] && old.pattern[1].get(dir) == new[1] {
+        if old.pattern[0].nibble(dir) == new[0] as u8 && old.pattern[1].nibble(dir) == new[1] as u8 {
             return;
         }
         if JOURNAL {
@@ -1492,7 +1492,7 @@ impl Board {
         }
         for (c, &pattern) in new.iter().enumerate() {
             let cell = &mut self.cells[i];
-            if cell.pattern[c].get(dir) == pattern {
+            if cell.pattern[c].nibble(dir) == pattern as u8 {
                 continue;
             }
             cell.pattern[c].set(dir, pattern);
@@ -1524,7 +1524,7 @@ impl Board {
         if JOURNAL {
             let old = &self.cells[slot(pos)];
             let same = |c: usize| {
-                old.pattern[c].get(dir) == PATTERN_OF[(new[c] & 0x0f) as usize]
+                old.pattern[c].nibble(dir) == new[c] & 0x0f
                     && old.flags[c] & (1 << dir) == ((new[c] & LINE_FORBIDDEN != 0) as u8) << dir
             };
             if same(0) && same(1) {
@@ -1533,13 +1533,13 @@ impl Board {
             self.journal.push((slot(pos) as u16, *old));
         }
         for (c, &entry) in new.iter().enumerate() {
-            let pattern = PATTERN_OF[(entry & 0x0f) as usize];
+            let nibble = entry & 0x0f;
             let flag = ((entry & LINE_FORBIDDEN != 0) as u8) << dir;
             let cell = &mut self.cells[slot(pos)];
-            if cell.pattern[c].get(dir) == pattern && cell.flags[c] & (1 << dir) == flag {
+            if cell.pattern[c].nibble(dir) == nibble && cell.flags[c] & (1 << dir) == flag {
                 continue;
             }
-            cell.pattern[c].set(dir, pattern);
+            cell.pattern[c].set_nibble(dir, nibble);
             cell.flags[c] = (cell.flags[c] & !(1 << dir)) | flag;
             let (old_code, old_p4, flags) = (cell.pcode[c], cell.p4[c], cell.flags[c]);
             let code = tables.packed_code(cell.pattern[c]);
