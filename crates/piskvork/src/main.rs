@@ -115,15 +115,39 @@ impl Brain {
         Board::with_rule(size, self.rule)
     }
 
-    fn limits(&self, board: &Board) -> Limits {
-        let empty = board.size() * board.size() - board.ply();
-        let left = match (self.time_left, self.timeout_match) {
+    fn start_game(&mut self, size: usize) {
+        // INFO may precede the first START. On a new game the previous
+        // time_left no longer applies, but the configured limits still do.
+        if self.board.is_some() {
+            self.time_left = None;
+        }
+        self.spent = 0.0;
+        self.board = Some(self.new_board(size));
+        self.engine.clear();
+    }
+
+    fn remaining_time(&self) -> f64 {
+        match (self.time_left, self.timeout_match) {
             _ if self.match_unlimited => f64::INFINITY,
             (Some(t), _) => t,
             // No time_left from the manager: keep our own clock, as Rapfi.
             (None, m) if m > 0.0 => (m - self.spent).max(0.0),
             _ => f64::INFINITY,
-        };
+        }
+    }
+
+    fn charge_time(&mut self, ms: f64) {
+        self.spent += ms;
+        // Managers need not send time_left every turn. A fresh report
+        // replaces this estimate instead of being charged twice.
+        if let Some(left) = &mut self.time_left {
+            *left = (*left - ms).max(0.0);
+        }
+    }
+
+    fn limits(&self, board: &Board) -> Limits {
+        let empty = board.size() * board.size() - board.ply();
+        let left = self.remaining_time();
         let turn = if self.timeout_turn > 0.0 {
             self.timeout_turn
         } else {
@@ -210,7 +234,7 @@ impl Brain {
             }
             search.join().expect("search thread panicked")
         });
-        self.spent += started.elapsed().as_secs_f64() * 1000.0;
+        self.charge_time(started.elapsed().as_secs_f64() * 1000.0);
         let Some(pos) = result.best_move else {
             println!("ERROR no move");
             return;
@@ -229,9 +253,7 @@ impl Brain {
             "" => {}
             "START" => match rest.trim().parse::<usize>() {
                 Ok(size) if (5..=MAX_SIZE).contains(&size) => {
-                    self.board = Some(self.new_board(size));
-                    self.engine.clear();
-                    self.spent = 0.0;
+                    self.start_game(size);
                     println!("OK");
                 }
                 _ => println!("ERROR unsupported board size {}", rest.trim()),
@@ -239,9 +261,7 @@ impl Brain {
             "RECTSTART" => println!("ERROR rectangular boards are not supported"),
             "RESTART" => match self.board.as_ref().map(Board::size) {
                 Some(size) => {
-                    self.board = Some(self.new_board(size));
-                    self.engine.clear();
-                    self.spent = 0.0;
+                    self.start_game(size);
                     println!("OK");
                 }
                 None => println!("ERROR no game started"),
@@ -693,6 +713,38 @@ mod tests {
         assert!(board.is_legal(stopped.best_move.unwrap()));
 
         assert_eq!(engine.search(&board, &limits, |_| {}).depth, 4);
+    }
+
+    #[test]
+    fn new_game_discards_the_previous_clock_report() {
+        let mut brain = Brain::new();
+        session(&mut brain, "INFO timeout_match 60000\nINFO time_left 1200\nSTART 15");
+        assert_eq!(brain.time_left, Some(1200.0));
+        let fresh = Limits::for_clock(60000.0, brain.timeout_turn, 225, 0);
+        for command in ["RESTART", "START 15"] {
+            brain.spent = 55000.0;
+            brain.apply_info("time_left", "7");
+            session(&mut brain, command);
+            assert_eq!(brain.time_left, None);
+            assert_eq!(brain.limits(brain.board.as_ref().unwrap()), fresh);
+        }
+    }
+
+    #[test]
+    fn time_left_estimates_expire_and_new_reports_replace_them() {
+        let mut brain = Brain::new();
+        brain.apply_info("timeout_match", "60000");
+        brain.charge_time(15.0);
+        assert_eq!(brain.remaining_time(), 59985.0);
+        brain.apply_info("time_left", "200");
+        brain.charge_time(30.0);
+        assert_eq!(brain.remaining_time(), 170.0);
+        brain.apply_info("time_left", "100");
+        assert_eq!(brain.remaining_time(), 100.0);
+        brain.charge_time(105.0);
+        assert_eq!(brain.remaining_time(), 0.0);
+        brain.apply_info("timeout_match", "0");
+        assert_eq!(brain.remaining_time(), f64::INFINITY);
     }
 
     #[test]
