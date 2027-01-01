@@ -676,6 +676,12 @@ impl Board {
         self.recent_move(first + 2 * back).filter(|&p| p != Pos::NONE)
     }
 
+    /// Number of empty cells, excluding walls in continuous games.
+    #[inline]
+    pub fn empty_count(&self) -> usize {
+        self.size * self.size - self.stone_count() - self.walls_placed
+    }
+
     /// Whether every cell is occupied.
     #[inline]
     pub fn is_full(&self) -> bool {
