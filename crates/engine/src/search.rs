@@ -335,8 +335,24 @@ impl Engine {
 
     /// Find the best move for the side to move. `on_info` is called after
     /// every completed iteration.
-    pub fn search(&mut self, board: &Board, limits: &Limits, mut on_info: impl FnMut(&Info)) -> SearchResult {
+    pub fn search(&mut self, board: &Board, limits: &Limits, on_info: impl FnMut(&Info)) -> SearchResult {
+        self.prepare_search(board, limits, on_info)()
+    }
+
+    /// Reset the stop flag now and return a search to run later. A stop
+    /// sent through [`Self::stop_handle`] after preparation still applies
+    /// if the worker has not started yet.
+    pub fn prepare_search<'a>(
+        &'a mut self,
+        board: &'a Board,
+        limits: &'a Limits,
+        on_info: impl FnMut(&Info) + 'a,
+    ) -> impl FnOnce() -> SearchResult + 'a {
         self.stop.store(false, Relaxed);
+        move || self.run_search(board, limits, on_info)
+    }
+
+    fn run_search(&mut self, board: &Board, limits: &Limits, mut on_info: impl FnMut(&Info)) -> SearchResult {
         // The hash does not include board size, candidate range or
         // the extra candidates introduced by a border opening.
         let expansion = board.search_expansion(params_for(board.rule()).border_candidates != 0);
