@@ -59,10 +59,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: "" }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: ".exe" }
-          - { os: macos-latest, target: aarch64-apple-darwin, exe: "" }
-          - { os: macos-15-intel, target: x86_64-apple-darwin, exe: "" }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     env:
       TENGEN_RELEASE_TAG: ${{ inputs.version || github.ref_name }}
@@ -80,25 +80,21 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
       - run: cargo test --release --locked --target "$TARGET" -p tengen-engine -p tengen-piskvork
-      - name: Build the native engine
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build and verify the native executables
         run: |
-          if [ "$TARGET" = x86_64-unknown-linux-gnu ] && [ -f scripts/build_pgo.py ]; then
+          if [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             rustup component add llvm-tools-preview
-            python3 -B scripts/build_pgo.py
-            echo "BRAIN_DIR=target/pgo" >> "$GITHUB_ENV"
-          else
-            cargo build --release --locked --target "$TARGET" -p tengen-piskvork
-            echo "BRAIN_DIR=target/$TARGET/release" >> "$GITHUB_ENV"
           fi
-      - name: Check the binary and package it
+          python -B scripts/build_native.py "$TARGET"
+      - name: Package the verified executables
         run: |
           name="tengen-$TAG-$TARGET"
-          exe="pbrain-tengen${{ matrix.exe }}"
           mkdir "$name"
-          cp "$BRAIN_DIR/$exe" LICENSE README.md README.zh-TW.md CHANGELOG.md RELEASING.md "$name/"
-          test "$("$name/$exe" --version | tr -d '\r')" = "tengen ${TAG#v}"
-          printf 'ABOUT\nEND\n' | "$name/$exe" | grep -F "version=\"${TAG#v}\""
-          "$name/$exe" bench 9 | tr -d '\r' | grep -E '^nodes [1-9][0-9]*$' > "bench-$TARGET.txt"
+          cp "target/native/$TARGET"/pbrain-tengen* LICENSE README.md README.zh-TW.md CHANGELOG.md RELEASING.md "$name/"
+          cp "target/native/$TARGET/bench-$TARGET.txt" .
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "$name.zip" "$name" >/dev/null
             7z t "$name.zip" >/dev/null

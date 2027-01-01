@@ -12,3 +12,5 @@ repository.workspace = true
 default = ["threads"]
 # Lazy SMP with std::thread. Disable for single-threaded targets.
 threads = []
+# Compile the optional x86-64 line extractor, with runtime CPU checks.
+bmi2 = []

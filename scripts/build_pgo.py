@@ -34,14 +34,14 @@ def profdata():
     return tool
 
 
-def compile_engine(target_dir, flag):
+def compile_engine(target_dir, flag, *, bmi2=True):
     # An explicit host target keeps profiling flags off Cargo's build scripts.
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS=flag, CARGO_INCREMENTAL="0")
-    subprocess.run(
-        ["cargo", "build", "--release", "--locked", "--target", TARGET,
-         "--target-dir", target_dir, "-p", "tengen-piskvork"],
-        cwd=ROOT, env=env, check=True,
-    )
+    args = ["cargo", "build", "--release", "--locked", "--target", TARGET,
+            "--target-dir", target_dir, "-p", "tengen-piskvork"]
+    if bmi2:
+        args.extend(["--features", "bmi2"])
+    subprocess.run(args, cwd=ROOT, env=env, check=True)
     return target_dir / TARGET / "release/pbrain-tengen"
 
 
@@ -118,25 +118,30 @@ def exercise(binary, raw=None):
         signal.signal(signal.SIGALRM, previous)
 
 
-def main():
+def build(destination, *, bmi2):
+    """Train and verify the selected variant before installing it."""
     tool = profdata()
-    output = ROOT / "target/pgo"
-    output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output) as tmp:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         work = Path(tmp)
         raw = work / "raw"
         raw.mkdir()
-        counter = compile_engine(work / "instrumented", f"-Cprofile-generate={raw}")
+        counter = compile_engine(work / "instrumented", f"-Cprofile-generate={raw}", bmi2=bmi2)
         reference = exercise(counter, raw)
         # Include exactly two fresh process profiles per rule.
         files = [raw / f"{rule}-{side}.profraw" for rule in RULES for side in range(2)]
         profile = work / "branches.profdata"
         subprocess.run([tool, "merge", "-o", profile, *files], check=True)
-        optimized = compile_engine(work / "optimized", f"-Cprofile-use={profile}")
+        optimized = compile_engine(work / "optimized", f"-Cprofile-use={profile}", bmi2=bmi2)
         if exercise(optimized) != reference:
             raise RuntimeError("The PGO build changed a fixed-depth search report")
         print(f"PGO verified {len(files)} profiles, engine SHA-256 {sha256(optimized.read_bytes()).hexdigest()}")
-        optimized.replace(output / "pbrain-tengen")
+        optimized.replace(destination)
+
+
+def main():
+    # Keep the existing match build and path for SPRT and Versus.
+    build(ROOT / "target/pgo/pbrain-tengen", bmi2=True)
 
 
 if __name__ == "__main__":

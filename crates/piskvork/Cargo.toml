@@ -12,3 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 tengen-engine = { path = "../engine" }
+
+[features]
+bmi2 = ["tengen-engine/bmi2"]

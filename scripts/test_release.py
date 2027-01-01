@@ -1,12 +1,15 @@
 """Offline checks for the release workflow. Run from the repository root."""
 import hashlib
+import io
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
-from release import TARGETS, archives, checksums, notes
+from release import TARGETS, archives, checksums, executables, notes
 
 
 class NotesTest(unittest.TestCase):
@@ -46,8 +49,49 @@ class ArtifactTest(unittest.TestCase):
         self.tag = "v1.2.3"
         for target in TARGETS.values():
             (self.dist / f"bench-{target}.txt").write_text("nodes 123\n")
-        for name in archives(self.tag).values():
-            (self.dist / name).write_bytes(name.encode())
+        for label, target in TARGETS.items():
+            self.pack(label, {name: name.encode() for name in executables(target)})
+
+    def pack(self, label, files):
+        root = f"tengen-{self.tag}-{TARGETS[label]}"
+        path = self.dist / archives(self.tag)[label]
+        if path.suffix == ".zip":
+            with zipfile.ZipFile(path, "w") as z:
+                for name, data in files.items():
+                    z.writestr(f"{root}/{name}", data)
+        else:
+            with tarfile.open(path, "w:gz") as tar:
+                for name, data in files.items():
+                    entry = tarfile.TarInfo(f"{root}/{name}")
+                    entry.size = len(data)
+                    entry.mode = 0o755
+                    tar.addfile(entry, io.BytesIO(data))
+
+    def test_packages_contain_the_expected_variants(self):
+        posix = {"pbrain-tengen": False, "pbrain-tengen-bmi2": True}
+        self.assertEqual(executables("x86_64-unknown-linux-gnu"), posix)
+        self.assertEqual(executables("x86_64-apple-darwin"), posix)
+        self.assertEqual(executables("x86_64-pc-windows-msvc"),
+                         {f"{name}.exe": v for name, v in posix.items()})
+        self.assertEqual(executables("aarch64-apple-darwin"), {"pbrain-tengen": False})
+
+    def test_reject_incomplete_or_duplicated_variants(self):
+        for label, target in TARGETS.items():
+            original = {name: name.encode() for name in executables(target)}
+            bad = [{}, {**original, "pbrain-other": b"extra"}]
+            if len(original) == 2:
+                base, optional = original
+                bad.extend([{base: b"a"}, {optional: b"b"}, {base: b"a", optional: b""},
+                            {base: b"a", optional: b"a"}])
+            else:
+                bad.append({**original, "pbrain-tengen-bmi2": b"extra"})
+            for files in bad:
+                with self.subTest(target=target, files=files):
+                    self.pack(label, files)
+                    with self.assertRaises(ValueError):
+                        checksums(self.tag, self.dist)
+                    self.assertFalse((self.dist / "SHA256SUMS").exists())
+            self.pack(label, original)
 
     def test_manifest_contains_only_archives(self):
         checksums(self.tag, self.dist)
@@ -56,7 +100,7 @@ class ArtifactTest(unittest.TestCase):
         for row in rows:
             digest, name = row.split("  ")
             self.assertIn(name, archives(self.tag).values())
-            self.assertEqual(digest, hashlib.sha256(name.encode()).hexdigest())
+            self.assertEqual(digest, hashlib.sha256((self.dist / name).read_bytes()).hexdigest())
 
     def test_invalid_batches_do_not_write_a_manifest(self):
         bench = next(self.dist.glob("bench-*.txt"))

@@ -53,20 +53,31 @@ cargo test --workspace --release
 The protocol check prints `OK` and the engine identity. On Windows use
 `target\release\pbrain-tengen.exe`.
 
-For the Linux x64 release build, use Rust 1.97.0 on a GNU/Linux x86-64 host
-with Python 3.11 or newer. The following commands produce
-`target/pgo/pbrain-tengen` without replacing the ordinary Cargo build.
+The default Cargo build is portable. To build the release executables, use
+Rust 1.97.0 and Python 3.11 or newer on the target platform.
 
 ```sh
+# Linux x64 only
 rustup component add llvm-tools-preview
-python3 -B scripts/build_pgo.py
+
+# All release platforms
+python3 -B scripts/build_native.py
 ```
 
-The script uses LLVM profile-guided optimization (PGO). It collects execution
-counts from up to 32 moves of self-play from an empty board under each rule,
-then checks that the optimized binary reproduces the fixed-depth searches.
-The compiler gets no opening book or match data. Each build generates its
-own profile and discards it after use.
+Choose one executable from `target/native/<target>/`. Windows adds `.exe` to
+both names.
+
+- `pbrain-tengen` runs on the baseline CPU for the platform. Use it when unsure.
+- `pbrain-tengen-bmi2` is available on Linux x64, Windows x64 and Intel Macs.
+  It uses the BMI2 bit extractor for line lookups when supported. It falls back
+  to portable lookups on CPUs without BMI2 and on older AMD CPUs with slow
+  extraction. Apple silicon ships only the portable build.
+
+On Linux x64 each variant gets its own LLVM profile-guided optimization (PGO)
+build. The script collects execution counts from up to 32 moves of self-play
+from an empty board under each rule, then checks that the optimized binary
+reproduces the fixed-depth searches. The compiler gets no opening book or
+match data. Each build discards its profile after use.
 
 ### Browser
 
