@@ -390,8 +390,9 @@ struct Undo {
     value_late: [i32; 2],
     p4_count: [[u16; Pattern4::COUNT]; 2],
     windows: [[i16; 6]; 2],
-    /// Candidate rows `pos.y - 3 ..= pos.y + 3` before the move.
-    cand_rows: [u32; CAND_ROWS],
+    /// Border expansion can change rows far from the last move, even
+    /// after a pass. Keep the entire mask from before this ply.
+    cand: [u32; MAX_SIZE],
 }
 
 /// Zobrist keys, derived deterministically so every board agrees.
@@ -1081,18 +1082,7 @@ impl Board {
             value_late: self.value_late,
             p4_count: self.p4_count,
             windows: self.windows,
-            cand_rows: if pos == Pos::NONE {
-                [0; CAND_ROWS]
-            } else {
-                std::array::from_fn(|i| {
-                    let y = pos.y() as isize + i as isize - MAX_REACH as isize;
-                    if (0..self.size as isize).contains(&y) {
-                        self.cand[y as usize]
-                    } else {
-                        0
-                    }
-                })
-            },
+            cand: self.cand,
         }
     }
 
@@ -1129,12 +1119,7 @@ impl Board {
         self.p4_count = undo.p4_count;
         self.windows = undo.windows;
         self.area = undo.area;
-        for (i, &row) in undo.cand_rows.iter().enumerate() {
-            let y = pos.y() as isize + i as isize - MAX_REACH as isize;
-            if (0..self.size as isize).contains(&y) {
-                self.cand[y as usize] = row;
-            }
-        }
+        self.cand = undo.cand;
     }
 
     /// Put a stone of neither player on an empty cell. In a continuous game
@@ -1183,6 +1168,8 @@ impl Board {
     pub fn undo_pass(&mut self) {
         let undo = self.history.pop().expect("no pass to undo");
         debug_assert_eq!(undo.pos, Pos::NONE);
+        self.area = undo.area;
+        self.cand = undo.cand;
         self.passes -= 1;
         self.hash ^= zobrist().side;
     }
@@ -1673,6 +1660,7 @@ impl Board {
     /// first stones of the game while they stand on the border (radius 4)
     /// or within two cells of it (radius 3), every empty cell becomes a
     /// candidate, so an opening played along an edge keeps central replies.
+    /// Undoing the current move or pass also undoes its expansion.
     pub fn expand_border_candidates(&mut self) {
         let Some(BorderExpansion { rows, area }) = self.border_expansion() else {
             return;
@@ -1770,6 +1758,36 @@ pub(crate) mod tests {
                     assert_eq!(large, crate::pattern::large_index(own >> at, blocked >> at));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn undo_restores_all_candidates_after_a_border_expansion() {
+        let corner = Pos::new(0, 0);
+        let extra = Pos::new(4, 0);
+        let wall = Pos::new(1, 2);
+        for rule in Rule::ALL {
+            let mut board = Board::with_candidates(15, rule, CandidateRange::Square2);
+            board.play(corner);
+            let original = board.clone();
+            board.play(Pos::new(8, 8));
+            board.expand_border_candidates();
+            board.expand_border_candidates();
+            assert!(board.is_candidate(extra));
+            board.undo();
+            assert!(!board.is_candidate(extra));
+            assert_eq!(board.cand, original.cand);
+            assert_eq!(board.area(), original.area());
+
+            board.pass();
+            board.expand_border_candidates();
+            board.place_wall(wall);
+            board.undo_pass();
+            let mut expected = original;
+            expected.place_wall(wall);
+            assert_eq!(board.area(), expected.area());
+            assert_eq!(board.cand, expected.cand);
+            assert_eq!(board.hash(), expected.hash());
         }
     }
 
