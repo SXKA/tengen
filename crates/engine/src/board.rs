@@ -201,7 +201,7 @@ impl Iterator for Candidates<'_> {
     }
 }
 
-/// Stone codes of [`Cell::stone`].
+/// Stone codes of [`Board::stones`].
 const EMPTY: u8 = 0;
 const BLACK: u8 = 1;
 const WALL: u8 = 3;
@@ -219,11 +219,9 @@ const PATTERN_OF: [Pattern; 16] = {
     out
 };
 
-/// Cached per-cell state.
+/// Cached patterns for one cell.
 #[derive(Clone, Copy)]
 struct Cell {
-    /// 0 empty, 1 black, 2 white, 3 a stone of neither (continuous games).
-    stone: u8,
     /// Pattern code per color.
     pcode: [PatternCode; 2],
     /// Pattern combination per color.
@@ -245,7 +243,6 @@ impl Cell {
 }
 
 const EMPTY_CELL: Cell = Cell {
-    stone: EMPTY,
     pcode: [0; 2],
     p4: [Pattern4::None; 2],
     pattern: [Patterns::EMPTY; 2],
@@ -442,7 +439,11 @@ fn zobrist() -> &'static Zobrist {
 pub struct Board {
     size: usize,
     rule: Rule,
-    /// Per-cell state, with off-board cells around the board.
+    /// Occupancy, including the off-board rim. The pattern journal only
+    /// records neighbours that stay empty, so it need not save these bytes.
+    /// 0 empty, 1 black, 2 white, 3 neutral stone, 4 off the board.
+    stones: Box<[u8; SLOTS]>,
+    /// Pattern state for each cell, indexed like stones.
     cells: Box<[Cell; SLOTS]>,
     /// Stones per color, direction and line, bit `pos + 5`.
     lines: [[[u32; LINES]; 4]; 2],
@@ -460,8 +461,8 @@ pub struct Board {
     /// Passes (null moves) in `history`, which hold no stone.
     passes: usize,
     history: Vec<Undo>,
-    /// Cells as they were before the moves in `history` changed them, so
-    /// undoing a move copies them back instead of recomputing patterns.
+    /// Patterns before the moves in `history` changed them. Undo restores
+    /// the patterns and clears the played stone separately.
     journal: Vec<(u16, Cell)>,
     area: Area,
     range: CandidateRange,
@@ -502,12 +503,8 @@ impl Board {
         let mut board = Board {
             size,
             rule,
-            cells: Box::new(
-                [Cell {
-                    stone: OFF,
-                    ..EMPTY_CELL
-                }; SLOTS],
-            ),
+            cells: Box::new([EMPTY_CELL; SLOTS]),
+            stones: Box::new([OFF; SLOTS]),
             lines: [[[0; LINES]; 4]; 2],
             walls: [[0; LINES]; 4],
             edges: [[0; LINES]; 4],
@@ -548,7 +545,7 @@ impl Board {
         let tables = Tables::get();
         for y in 0..size {
             for x in 0..size {
-                board.cells[slot(Pos::new(x, y))].stone = EMPTY;
+                board.stones[slot(Pos::new(x, y))] = EMPTY;
                 board.refresh_cell(Pos::new(x, y), tables);
             }
         }
@@ -617,7 +614,7 @@ impl Board {
     /// The stone on `pos`, if it belongs to a player.
     #[inline]
     pub fn stone(&self, pos: Pos) -> Option<Color> {
-        match self.cells[slot(pos)].stone {
+        match self.stones[slot(pos)] {
             1 => Some(Color::Black),
             2 => Some(Color::White),
             _ => None,
@@ -628,13 +625,13 @@ impl Board {
     /// [`Board::place_wall`]).
     #[inline]
     pub fn is_wall(&self, pos: Pos) -> bool {
-        self.contains(pos) && self.cells[slot(pos)].stone == WALL
+        self.contains(pos) && self.stones[slot(pos)] == WALL
     }
 
     /// Whether `pos` is on the board and empty.
     #[inline]
     pub fn is_empty(&self, pos: Pos) -> bool {
-        self.contains(pos) && self.cells[slot(pos)].stone == EMPTY
+        self.contains(pos) && self.stones[slot(pos)] == EMPTY
     }
 
     /// Whether `pos` is empty and close enough to a stone to be worth playing.
@@ -847,7 +844,7 @@ impl Board {
         for side in [-1isize, 1] {
             for k in 1..=4 {
                 let Some(q) = self.step(pos, dir, side * k) else { break };
-                match self.cells[slot(q)].stone {
+                match self.stones[slot(q)] {
                     BLACK => continue,
                     EMPTY => {
                         if self.pattern(q, Color::Black, dir) == Pattern::F4
@@ -1113,7 +1110,7 @@ impl Board {
             let (line, at) = self.line_of(pos, dir);
             self.lines[color.index()][dir][line] ^= 1u32 << (at + PAD);
         }
-        self.cells[slot(pos)].stone = EMPTY;
+        self.stones[slot(pos)] = EMPTY;
         self.value = undo.value;
         self.value_late = undo.value_late;
         self.p4_count = undo.p4_count;
@@ -1268,7 +1265,7 @@ impl Board {
     #[inline]
     fn detach(&mut self, pos: Pos, values: &eval::CellValues) {
         let cell = self.cells[slot(pos)];
-        if cell.stone == 0 {
+        if self.stones[slot(pos)] == EMPTY {
             for c in 0..2 {
                 let (early, late) = self.cell_value(c, cell.pcode[c], cell.p4[c], values);
                 self.value[c] -= early;
@@ -1282,7 +1279,7 @@ impl Board {
     #[inline]
     fn attach(&mut self, pos: Pos, values: &eval::CellValues) {
         let cell = self.cells[slot(pos)];
-        if cell.stone == 0 {
+        if self.stones[slot(pos)] == EMPTY {
             for c in 0..2 {
                 let (early, late) = self.cell_value(c, cell.pcode[c], cell.p4[c], values);
                 self.value[c] += early;
@@ -1392,7 +1389,7 @@ impl Board {
     fn place<const JOURNAL: bool>(&mut self, pos: Pos, stone: u8) {
         let tables = Tables::get();
         let values = self.values;
-        let old = self.cells[slot(pos)].stone;
+        let old = self.stones[slot(pos)];
         debug_assert!((old == EMPTY) != (stone == EMPTY), "{pos:?}: {old} -> {stone}");
         if old == EMPTY {
             self.detach(pos, values);
@@ -1410,7 +1407,7 @@ impl Board {
                 _ => self.lines[1][dir][line] ^= bit,
             }
         }
-        self.cells[slot(pos)].stone = stone;
+        self.stones[slot(pos)] = stone;
         if windows {
             self.count_windows(pos, 1);
         }
@@ -1699,7 +1696,7 @@ impl std::fmt::Display for Board {
             write!(f, "{:2}", y + 1)?;
             for x in 0..self.size {
                 let p = Pos::new(x, y);
-                let mark = match self.cells[slot(p)].stone {
+                let mark = match self.stones[slot(p)] {
                     BLACK => 'X',
                     EMPTY => '.',
                     WALL => '#',
@@ -2033,7 +2030,7 @@ pub(crate) mod tests {
                 let (line, at) = self.line_of(pos, dir);
                 self.lines[color.index()][dir][line] |= 1 << (at + PAD);
             }
-            self.cells[slot(pos)].stone = color.index() as u8 + 1;
+            self.stones[slot(pos)] = color.index() as u8 + 1;
         }
     }
 
@@ -2063,6 +2060,30 @@ pub(crate) mod tests {
         }
         // The games did make cells where Black may not play.
         assert!(seen > 0);
+    }
+
+    #[test]
+    fn cloned_boards_keep_stones_separate_through_undo() {
+        let wall = Pos::new(4, 3);
+        let a = Pos::new(3, 3);
+        let b = Pos::new(3, 4);
+        for rule in Rule::ALL {
+            let mut board = Board::with_rule(9, rule);
+            board.place_wall(wall);
+            board.play(a);
+            let mut child = board.clone();
+            child.play(b);
+            assert!(board.is_empty(b));
+            board.undo();
+            assert!(board.is_empty(a));
+            assert_eq!(child.stone(a), Some(Color::Black));
+            assert_eq!(child.stone(b), Some(Color::White));
+            child.undo();
+            assert!(child.is_empty(b));
+            assert!(child.is_wall(wall) && board.is_wall(wall));
+            assert_consistent(&board);
+            assert_consistent(&child);
+        }
     }
 
     #[test]
