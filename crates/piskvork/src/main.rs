@@ -146,7 +146,7 @@ impl Brain {
     }
 
     fn limits(&self, board: &Board) -> Limits {
-        let empty = board.size() * board.size() - board.ply();
+        let empty = board.empty_count();
         let left = self.remaining_time();
         let turn = if self.timeout_turn > 0.0 {
             self.timeout_turn
@@ -745,6 +745,30 @@ mod tests {
         assert_eq!(brain.remaining_time(), 0.0);
         brain.apply_info("timeout_match", "0");
         assert_eq!(brain.remaining_time(), f64::INFINITY);
+    }
+
+    #[test]
+    fn continuous_game_clock_excludes_neutral_stones() {
+        let mut brain = Brain::new();
+        brain.apply_info("timeout_turn", "1000");
+        brain.apply_info("time_left", "700");
+        let stones: Vec<_> = (0..20).map(|i| (i % 5, i / 5, 3)).collect();
+        let board = board_from(5, Rule::Freestyle, &stones).unwrap();
+        assert_eq!(board.ply(), 0);
+        assert_eq!(brain.limits(&board), Limits::for_clock(700.0, 1000.0, 5, 0));
+    }
+
+    #[test]
+    fn empty_count_ignores_passes_and_tracks_takebacks() {
+        let mut board = Board::new(5);
+        board.place_wall(Pos::new(0, 0));
+        board.pass();
+        assert_eq!(board.empty_count(), 24);
+        board.play(Pos::new(1, 1));
+        assert_eq!(board.empty_count(), 23);
+        board.undo();
+        board.undo_pass();
+        assert_eq!(board.empty_count(), 24);
     }
 
     #[test]
