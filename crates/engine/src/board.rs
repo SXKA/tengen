@@ -573,10 +573,16 @@ impl Board {
         self.values
     }
 
-    /// Number of stones on the board.
+    /// Number of plies played, including passes.
     #[inline]
     pub fn ply(&self) -> usize {
         self.history.len()
+    }
+
+    /// Stones actually played, excluding search passes and walls.
+    #[inline]
+    pub(crate) fn stone_count(&self) -> usize {
+        self.history.len() - self.passes
     }
 
     /// The player to move. Black moves first.
@@ -675,7 +681,7 @@ impl Board {
     /// Whether every cell is occupied.
     #[inline]
     pub fn is_full(&self) -> bool {
-        self.history.len() - self.passes + self.walls_placed == self.size * self.size
+        self.stone_count() + self.walls_placed == self.size * self.size
     }
 
     /// Pattern a stone of `color` would form on `pos` along `dir`.

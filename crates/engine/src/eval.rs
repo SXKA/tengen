@@ -661,18 +661,23 @@ fn terms(board: &Board, previous: bool) -> (i32, i32, i32) {
     let early = board.pattern_value(us) - board.pattern_value(them) + window_early;
     let late = board.pattern_value_late(us) - board.pattern_value_late(them) + window_late;
     let threat = values.threat[threat_mask(board, us)];
+    let stones = board.stone_count();
     let previous = if previous {
         let ((us_early, us_late), (them_early, them_late)) =
             (board.previous_pattern_values(us), board.previous_pattern_values(them));
         blend(
             us_early - them_early,
             us_late - them_late,
-            board.ply().saturating_sub(1),
+            if board.last_move() == Some(Pos::NONE) {
+                stones
+            } else {
+                stones.saturating_sub(1)
+            },
         )
     } else {
         0
     };
-    (blend(early, late, board.ply()), previous, threat)
+    (blend(early, late, stones), previous, threat)
 }
 
 /// Map `value` through the curve with outputs `knots` at [`READOUT_KNOTS`]
@@ -742,7 +747,7 @@ impl Features {
         Features {
             pcode,
             threat: threat_mask(board, us),
-            ply: board.ply(),
+            ply: board.stone_count(),
             window: std::array::from_fn(|k| (mine[k + 1] - theirs[k + 1]) as i32),
         }
     }
