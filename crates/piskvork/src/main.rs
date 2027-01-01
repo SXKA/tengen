@@ -196,9 +196,10 @@ impl Brain {
         let limits = self.limits(board);
         let started = std::time::Instant::now();
         let stop = self.engine.stop_handle();
-        let engine = &mut self.engine;
+        // Arm the stop handle before the input loop can receive YXSTOP or END.
+        let run = self.engine.prepare_search(board, &limits, report);
         let result = std::thread::scope(|scope| {
-            let search = scope.spawn(|| engine.search(board, &limits, report));
+            let search = scope.spawn(run);
             // Watch for commands that end the search early; keep the rest.
             while !search.is_finished() {
                 if let Some(word) = input.peek_new(Duration::from_millis(1))
@@ -674,6 +675,24 @@ mod tests {
         assert_eq!(parse_move("3"), None);
         assert_eq!(parse_move("25,1"), None);
         assert_eq!(coordinate(Pos::new(7, 7)), "h8");
+    }
+
+    #[test]
+    fn stop_before_worker_start_cancels_only_that_search() {
+        let mut engine = Engine::new(1);
+        let mut board = Board::new(15);
+        board.play(Pos::new(7, 7));
+        let limits = Limits::depth(4);
+        let stop = engine.stop_handle();
+
+        // Model the input loop receiving YXSTOP before the worker runs.
+        let run = engine.prepare_search(&board, &limits, |_| {});
+        stop.store(true, Ordering::Relaxed);
+        let stopped = run();
+        assert_eq!(stopped.depth, 0);
+        assert!(board.is_legal(stopped.best_move.unwrap()));
+
+        assert_eq!(engine.search(&board, &limits, |_| {}).depth, 4);
     }
 
     #[test]
