@@ -1143,10 +1143,32 @@ impl Board {
     /// block lines for both sides. Not a move, and never taken back.
     pub fn place_wall(&mut self, pos: Pos) {
         debug_assert!(self.is_empty(pos), "wall on occupied {pos:?}");
+        // A wall is permanent, even when it was inserted after a move.
+        // Rebuild earlier undo snapshots with the wall in place. Preserve
+        // any candidate expansion the caller made between moves.
+        let mut replay = Vec::with_capacity(self.ply());
+        while let Some(p) = self.last_move() {
+            replay.push((p, self.area, self.cand));
+            if p == Pos::NONE {
+                self.undo_pass();
+            } else {
+                self.undo();
+            }
+        }
         self.hash ^= zobrist().wall[pos.index()];
         self.set_stone(pos, WALL);
         self.walls_placed += 1;
         self.cand[pos.y()] &= !(1u32 << pos.x());
+        for (p, area, rows) in replay.into_iter().rev() {
+            if p == Pos::NONE {
+                self.pass();
+            } else {
+                self.play(p);
+            }
+            self.area = area;
+            self.cand = rows;
+            self.cand[pos.y()] &= !(1u32 << pos.x());
+        }
     }
 
     /// Pass the turn without playing, for null-move style probes. Undo with
@@ -2301,6 +2323,38 @@ pub(crate) mod tests {
                     assert_consistent(&board);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn walls_survive_undo_of_earlier_moves() {
+        let corner = Pos::new(0, 0);
+        let center = Pos::new(4, 4);
+        let wall = Pos::new(5, 4);
+        for rule in Rule::ALL {
+            let mut board = Board::with_candidates(9, rule, CandidateRange::Square1Line2);
+            board.play(corner);
+            board.expand_border_candidates();
+            board.pass();
+            board.play(center);
+            board.place_wall(wall);
+            assert_eq!(board.ply(), 3);
+            board.undo();
+            assert!(board.is_wall(wall));
+            assert!(board.is_candidate(center));
+            board.undo_pass();
+            assert!(board.is_candidate(center));
+            assert!(!board.is_candidate(wall));
+            board.undo();
+            assert!(board.is_wall(wall));
+            assert_consistent(&board);
+
+            let mut expected = Board::with_candidates(9, rule, board.candidate_range());
+            expected.place_wall(wall);
+            assert_eq!(board.hash(), expected.hash());
+            assert_eq!(board.p4_count, expected.p4_count);
+            board.play(center);
+            assert_consistent(&board);
         }
     }
 
