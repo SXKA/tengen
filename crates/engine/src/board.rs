@@ -1414,7 +1414,7 @@ impl Board {
 
         // Only the patterns along the line through `pos` change.
         // Skip microcoded PEXT on older AMD CPUs with SSE4a but no VAES.
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", feature = "bmi2"))]
         if std::is_x86_feature_detected!("bmi2")
             && (!std::is_x86_feature_detected!("sse4a") || std::is_x86_feature_detected!("vaes"))
         {
@@ -1431,7 +1431,7 @@ impl Board {
 
     // Keep the two table formats separate throughout the loop. Each pair
     // of full-length planes is constant for all neighbours on that line.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "bmi2"))]
     #[target_feature(enable = "bmi2")]
     fn update_extracted<const JOURNAL: bool>(&mut self, pos: Pos, tables: &Tables, values: &eval::CellValues) {
         match self.large {
@@ -1708,7 +1708,7 @@ impl std::fmt::Display for Board {
 /// The short table keeps the center, while the wide one skips bit 5
 /// in each half. The leftmost board cell uses shift 0 (wide) or 1
 /// (short), and even on a 20x20 board the window ends before bit 32.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "bmi2"))]
 #[inline]
 #[target_feature(enable = "bmi2")]
 fn extract_index<const WIDE: bool>(own: u32, blocked: u32, shift: usize) -> usize {
@@ -1724,7 +1724,7 @@ fn extract_index<const WIDE: bool>(own: u32, blocked: u32, shift: usize) -> usiz
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "bmi2"))]
     #[test]
     fn extracted_indices_match_portable_windows() {
         if !std::is_x86_feature_detected!("bmi2") {

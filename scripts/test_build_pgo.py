@@ -54,6 +54,15 @@ class ProfileTests(TestCase):
             for p in pair:
                 p.kill.assert_called_once()
 
+    def test_bmi2_is_an_explicit_engine_feature(self):
+        for bmi2 in (False, True):
+            with patch.object(pgo.subprocess, "run") as run:
+                pgo.compile_engine(Path("target"), "-Cprofile-use=x", bmi2=bmi2)
+            command = run.call_args.args[0]
+            self.assertEqual("--features" in command, bmi2)
+            if bmi2:
+                self.assertEqual(command[command.index("--features") + 1], "bmi2")
+
     def test_changed_trace_never_replaces_binary(self):
         with TemporaryDirectory() as path, patch.object(pgo, "ROOT", Path(path)):
             output = Path(path) / "target/pgo/pbrain-tengen"

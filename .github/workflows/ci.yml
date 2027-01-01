@@ -31,7 +31,9 @@ jobs:
       - name: Check parallel SPRT decisions
         run: python3 -B scripts/test_sprt_batches.py
       - name: Check release metadata and packaging
-        run: python3 -B scripts/test_release.py
+        run: |
+          python3 -B scripts/test_release.py
+          python3 -B scripts/test_build_native.py
       - name: Check the macOS retry policy
         run: python3 -B scripts/test_retry_macos.py
       - run: cargo fmt --all --check
@@ -54,10 +56,20 @@ jobs:
         run: cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1 | tee bench-linux.txt
       - name: Check the Linux profile-guided build
         run: |
+          cargo test --release -p tengen-engine --features bmi2
           python3 -B scripts/test_build_pgo.py
-          python3 -B scripts/build_pgo.py
-          test "$(target/pgo/pbrain-tengen --version)" = "$(target/release/pbrain-tengen --version)"
-          target/pgo/pbrain-tengen bench 9 | head -1 | diff -u bench-linux.txt -
+          target=x86_64-unknown-linux-gnu
+          python3 -B scripts/build_native.py "$target"
+          dir="target/native/$target"
+          test "$("$dir/pbrain-tengen" --version)" = "$(target/release/pbrain-tengen --version)"
+          diff -u bench-linux.txt "$dir/bench-$target.txt"
+          objdump -d "$dir/pbrain-tengen" > portable.asm
+          objdump -d "$dir/pbrain-tengen-bmi2" > bmi2.asm
+          if grep -E '[[:space:]](bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[[:space:]]' portable.asm; then
+            echo "::error::Found a BMI2 instruction in the portable engine"
+            exit 1
+          fi
+          grep -E '[[:space:]]pext[[:space:]]' bmi2.asm
       # A change meant to keep play identical must keep this number.
       - name: Bench against the base branch
         if: github.event_name == 'pull_request'
@@ -117,9 +129,15 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p tengen-engine -p tengen-piskvork
-      - name: Bench signature
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check native executables and record the bench signature
         shell: bash
-        run: cargo run --quiet --release -p tengen-piskvork -- bench 9 | head -1 | tr -d '\r' | tee "bench-${{ matrix.os }}.txt"
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+          python -B scripts/build_native.py "$target"
+          tr -d '\r' < "target/native/$target/bench-$target.txt" | tee "bench-${{ matrix.os }}.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: bench-${{ matrix.os }}

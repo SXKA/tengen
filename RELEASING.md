@@ -1,13 +1,21 @@
 # Releasing Tengen
 
-A release ships the native `pbrain-tengen` executable for Linux x64, Windows x64,
-Intel Macs and Apple silicon. The website deploys separately.
+Each platform archive contains a portable `pbrain-tengen`. Linux x64, Windows x64
+and Intel Macs also include `pbrain-tengen-bmi2`. Windows adds `.exe`. Apple
+silicon needs only the portable engine. The website deploys separately.
 
-The Linux x64 package and the Tengen side of Versus use the profile-guided
-build described in the [README](README.md). Parallel SPRT builds each checkout
-with its own script, falling back to Cargo for revisions that predate the
-script. Profile generation and verification must succeed before packaging
-or playing. Other native targets use the ordinary Cargo release profile.
+Use `python3 -B scripts/build_native.py` on the target platform to build and
+check the same files locally. Both Linux x64 variants use independent PGO
+profiles as described in the [README](README.md). For matches, Versus and
+parallel SPRT continue to use `scripts/build_pgo.py` to build the CPU-checked
+BMI2 variant at `target/pgo/pbrain-tengen`. SPRT uses each revision's own
+script and falls back to Cargo for older revisions. Other native targets use
+the ordinary Cargo release profile.
+
+Keep the main executable compatible with the platform's baseline CPU.
+Ship any optional instructions in a separately named executable and check
+both versions on the same positions. Avoid host-specific compiler flags in
+release builds.
 
 ## Prepare the release pull request
 
@@ -28,6 +36,8 @@ or playing. Other native targets use the ordinary Cargo release profile.
 
 ```sh
 python3 -B scripts/test_release.py
+python3 -B scripts/test_build_native.py
+python3 -B scripts/test_build_pgo.py
 python3 -B scripts/release.py v2.2.0
 cargo test --workspace --release --locked
 ```
@@ -44,8 +54,9 @@ creates the tag only after verification. Alternatively, pushing a new stable
 version tag triggers the same checks. Use one trigger per version.
 
 The workflow checks the tag against Cargo and the changelog. Each platform
-runs the engine and protocol tests, checks the executable's version and records
-a depth-9 benchmark. Publication requires all four archives and identical node
+runs the engine and protocol tests, checks each executable’s version and records
+a depth-9 benchmark. Publication requires four archives containing all seven
+executables, distinct binaries within each x64 archive and identical node
 counts. The publisher verifies the remote tag's commit and attaches the archives
 and `SHA256SUMS` to a new release.
 
